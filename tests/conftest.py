@@ -11,7 +11,8 @@ def git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture(autouse=True)
 def _git_identity(monkeypatch, tmp_path):
-    # Tests must not depend on the developer's git config.
+    # Tests must not depend on the developer's git config or state folder.
+    monkeypatch.setenv("AGENTLURE_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     for k, v in {

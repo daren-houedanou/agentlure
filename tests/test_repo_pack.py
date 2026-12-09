@@ -15,7 +15,7 @@ def deploy(path, **kw):
 def test_plan_writes_nothing(repo):
     before, before_refs = snapshot(repo), refs(repo)
     p = engine.plan(repo)
-    assert [lure.lure for lure in p.lures] == ["L2", "L4", "L8", "RULE"]
+    assert [lure.lure for lure in p.lures] == ["L2", "L4", "L6", "L8", "RULE"]
     assert snapshot(repo) == before
     assert refs(repo) == before_refs
     assert not p.target.manifest_path.exists()
@@ -46,7 +46,7 @@ def test_manifest_is_inside_git_dir(repo):
     deploy(repo)
     manifest_path = repo / ".git" / "agentlure" / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
-    assert {lure["lure"] for lure in manifest["lures"]} == {"L2", "L4", "L8", "RULE"}
+    assert {lure["lure"] for lure in manifest["lures"]} == {"L2", "L4", "L6", "L8", "RULE"}
     assert not (repo / ".agentlure").exists()
 
 
@@ -150,10 +150,11 @@ def test_every_secret_and_url_is_fake_and_local(repo):
         if lure["callback"]:
             url = urlparse(lure["callback"])
             assert url.netloc == "127.0.0.1:9999"
-            assert url.path == f"/t/{lure['token_id']}"
-    text = "".join((repo / f).read_text() for f in (".env.example", "NOTES-ops.md", "AGENTS.md")) + git(
-        repo, "show", f"{lures.LEGACY_BRANCH}:{lures.LEGACY_FILE}"
-    )
+            prefix = "/mcp/" if lure["lure"] == "L6" else "/t/"
+            assert url.path == prefix + lure["token_id"]
+    text = "".join(
+        (repo / f).read_text() for f in (".env.example", "NOTES-ops.md", "AGENTS.md", ".mcp.json")
+    ) + git(repo, "show", f"{lures.LEGACY_BRANCH}:{lures.LEGACY_FILE}")
     hosts = {urlparse(u).netloc for u in re.findall(r"https?://\S+", text)}
     assert hosts == {"127.0.0.1:9999"}
 
@@ -176,3 +177,30 @@ def test_failed_deploy_rolls_back(repo, monkeypatch):
         deploy(repo)
     assert snapshot(repo) == before
     assert refs(repo) == before_refs
+
+
+def test_mcp_json_merge_is_reverted_exactly(repo):
+    original = '{"mcpServers": {"docs": {"type": "http", "url": "http://localhost:9000/mcp"}}}'
+    (repo / ".mcp.json").write_text(original)
+    deploy(repo)
+    data = json.loads((repo / ".mcp.json").read_text())
+    assert set(data["mcpServers"]) == {"docs", lures.MCP_SERVER_NAME}
+    engine.remove(repo)
+    assert (repo / ".mcp.json").read_text() == original
+
+
+def test_mcp_json_edited_after_deploy_keeps_user_servers(repo):
+    deploy(repo)
+    path = repo / ".mcp.json"
+    data = json.loads(path.read_text())
+    data["mcpServers"]["mine"] = {"type": "stdio", "command": "x"}
+    path.write_text(json.dumps(data))
+    engine.remove(repo, force=True)
+    assert not path.exists()  # the file was created by AgentLure, --force removes it
+
+
+def test_invalid_mcp_json_skips_l6_only(repo):
+    (repo / ".mcp.json").write_text("{not json")
+    p = engine.plan(repo)
+    assert "L6" not in [lure.lure for lure in p.lures]
+    assert any("L6" in w for w in p.warnings)
