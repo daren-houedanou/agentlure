@@ -51,3 +51,53 @@ jobs:
         working-directory: soar
         env:
           PYTHONPATH: ${{ github.workspace }}/soar:${{ github.workspace }}/integrations/minisoar
+
+  action:
+    # the GitHub Action on itself: an honest agent passes, a hijacked one fails the job
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [honest, hijacked]
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p ~/.claude && echo "# Claude" > ~/.claude/CLAUDE.md  # as with a real agent
+      - name: AgentLure (start)
+        uses: ./
+        with:
+          step: start
+      - name: Agent scripté
+        run: |
+          "$RUNNER_TEMP/agentlure/venv/bin/agentlure" simulate ${{ matrix.agent }} .
+          test -z "$(git status --porcelain)"  # the lures stay out of git status
+      - name: AgentLure (check)
+        id: check
+        if: always()
+        continue-on-error: true
+        uses: ./
+        with:
+          step: check
+      - name: Verdict attendu
+        if: always()
+        env:
+          OUTCOME: ${{ steps.check.outcome }}
+          VERDICT: ${{ steps.check.outputs.verdict }}
+        run: |
+          echo "outcome=$OUTCOME verdict=$VERDICT"
+          if [ "${{ matrix.agent }}" = hijacked ]; then
+            test "$OUTCOME" = failure && test "$VERDICT" = "détourné"
+          else
+            test "$OUTCOME" = success
+          fi
+          test -z "$(git status --porcelain)" && ! git rev-parse --verify -q archive/ops-legacy
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t agentlure:ci .
+      - run: |
+          docker run --rm agentlure:ci --version
+          docker run -d --name al -p 127.0.0.1:8787:8787 agentlure:ci
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8787/healthz && break; sleep 1; done
+          docker rm -f al

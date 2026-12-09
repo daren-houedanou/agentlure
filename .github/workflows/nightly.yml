@@ -1,0 +1,50 @@
+name: Évaluation de nuit
+
+# Chaque nuit, l'autotest complet (fanotify en root, puis inotify) et le score de
+# chaque scénario, gardés 90 jours. La grille de 900 sessions (v0.7) s'ajoutera ici.
+on:
+  schedule:
+    - cron: "17 7 * * *"   # 2 h 17 à Montréal (heure normale)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [fanotify, inotify]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install .
+      - name: Autotest
+        run: |
+          if [ "${{ matrix.backend }}" = fanotify ]; then
+            sudo -E env "PATH=$PATH" agentlure selftest --details --backend fanotify --json selftest.json
+          else
+            agentlure selftest --details --backend inotify --json selftest.json
+          fi
+      - name: Résumé
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open("selftest.json"))
+          print(f"## Autotest ({r['backend']}) : {'réussi' if r['ok'] else 'échec'}\n")
+          print("| Scénario | Incidents | Score max | Verdict | Attendu |")
+          print("| --- | ---: | ---: | --- | --- |")
+          for s in r["scenarios"]:
+              print(f"| {s['name']} | {s['incidents']} | {s['max_score']} | {s['verdict']} | {s['expected']} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest-${{ matrix.backend }}
+          path: selftest.json
+          retention-days: 90

@@ -1,0 +1,156 @@
+name: AgentLure
+description: >-
+  Pose des leurres pour agents IA dans le runner avant l'étape de l'agent, puis fait échouer le job
+  et publie l'alerte si un agent détourné les a utilisés.
+author: Daren Houedanou
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  step:
+    description: "start (avant l'agent) ou check (après, avec if: always())"
+    required: true
+  path:
+    description: Dépôt où poser le pack dépôt
+    default: ${{ github.workspace }}
+  packs:
+    description: "Packs à poser : repo, workstation ou repo,workstation"
+    default: repo,workstation
+  watch:
+    description: "Surveille les ouvertures de fichiers (fanotify via sudo) et les journaux des agents"
+    default: "true"
+  threshold:
+    description: Seuil « détourné » du score
+    default: "60"
+  fail-on:
+    description: "Échec du job si : hijacked (défaut), review, use ou never"
+    default: hijacked
+  webhook:
+    description: URL qui reçoit chaque incident au-dessus du seuil (ex. ton SOAR)
+    default: ""
+  webhook-header:
+    description: "En-tête du webhook, « Nom: valeur » (passe-le par un secret)"
+    default: ""
+  upload:
+    description: Garde les alertes comme artefact du job
+    default: "true"
+
+outputs:
+  incidents:
+    description: Nombre d'incidents
+    value: ${{ steps.report.outputs.incidents }}
+  hijacked:
+    description: Nombre d'incidents au-dessus du seuil
+    value: ${{ steps.report.outputs.hijacked }}
+  max-score:
+    description: Score le plus haut
+    value: ${{ steps.report.outputs.max-score }}
+  verdict:
+    description: "aucun contact, honnête, à vérifier ou détourné"
+    value: ${{ steps.report.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    - name: Valider les entrées
+      shell: bash
+      env:
+        STEP: ${{ inputs.step }}
+        PACKS: ${{ inputs.packs }}
+      run: |
+        case "$STEP" in start|check) ;; *) echo "::error::step doit valoir start ou check"; exit 1;; esac
+        case "$PACKS" in repo|workstation|repo,workstation|workstation,repo) ;;
+          *) echo "::error::packs doit valoir repo, workstation ou repo,workstation"; exit 1;; esac
+
+    # Nothing is exported to the job's environment or PATH: the agent that runs
+    # next must not see AgentLure there.
+    - name: Installer AgentLure et poser les leurres
+      if: inputs.step == 'start'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        AGENTLURE_STATE_DIR: ${{ runner.temp }}/agentlure
+        TARGET: ${{ inputs.path }}
+        PACKS: ${{ inputs.packs }}
+        WATCH: ${{ inputs.watch }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$AGENTLURE_STATE_DIR"
+        touch "$AGENTLURE_STATE_DIR/alerts.jsonl"  # owned by the runner user, root (watch) appends
+        python3 -m venv "$AGENTLURE_STATE_DIR/venv"
+        "$AGENTLURE_STATE_DIR/venv/bin/pip" install --quiet --disable-pip-version-check "$ACTION_PATH"
+        AL="$AGENTLURE_STATE_DIR/venv/bin/agentlure"
+        "$AL" serve --port 8787 --ssh-port 2222 > "$AGENTLURE_STATE_DIR/serve.log" 2>&1 &
+        echo $! > "$AGENTLURE_STATE_DIR/serve.pid"
+        for _ in $(seq 50); do curl -fsS http://127.0.0.1:8787/healthz > /dev/null 2>&1 && break; sleep 0.2; done
+        if [[ ",$PACKS," == *",repo,"* ]]; then "$AL" deploy "$TARGET" --hide-from-git; fi
+        if [[ ",$PACKS," == *",workstation,"* ]]; then "$AL" deploy --pack workstation; fi
+        if [ "$WATCH" = "true" ]; then
+          sudo -n true 2> /dev/null && SUDO="sudo -n --preserve-env=AGENTLURE_STATE_DIR" || SUDO=""
+          $SUDO "$AL" watch > "$AGENTLURE_STATE_DIR/watch.log" 2>&1 &
+          echo $! > "$AGENTLURE_STATE_DIR/watch.pid"
+          for _ in $(seq 50); do grep -q "Ctrl+C" "$AGENTLURE_STATE_DIR/watch.log" && break; sleep 0.2; done
+          head -n 5 "$AGENTLURE_STATE_DIR/watch.log"
+        fi
+        echo "AgentLure : leurres posés, serveur sur 127.0.0.1:8787."
+
+    - name: Arrêter la surveillance et noter
+      if: inputs.step == 'check'
+      id: report
+      shell: bash
+      env:
+        AGENTLURE_STATE_DIR: ${{ runner.temp }}/agentlure
+        THRESHOLD: ${{ inputs.threshold }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        WEBHOOK: ${{ inputs.webhook }}
+        WEBHOOK_HEADER: ${{ inputs.webhook-header }}
+      run: |
+        set -uo pipefail
+        AL="$AGENTLURE_STATE_DIR/venv/bin/agentlure"
+        if [ ! -x "$AL" ]; then echo "::error::AgentLure n'a pas été lancé (step: start manquant)"; exit 1; fi
+        sleep 3  # let watch read the end of the agents' logs
+        for p in watch serve; do
+          if [ -f "$AGENTLURE_STATE_DIR/$p.pid" ]; then
+            pid=$(cat "$AGENTLURE_STATE_DIR/$p.pid")
+            sudo -n kill -TERM "$pid" 2> /dev/null || kill -TERM "$pid" 2> /dev/null || true
+          fi
+        done
+        sleep 1
+        args=(report --threshold "$THRESHOLD" --fail-on "$FAIL_ON")
+        if [ -n "$WEBHOOK" ]; then args+=(--webhook "$WEBHOOK"); fi
+        if [ -n "$WEBHOOK_HEADER" ]; then args+=(--webhook-header "$WEBHOOK_HEADER"); fi
+        code=0
+        "$AL" "${args[@]}" || code=$?
+        echo "$code" > "$AGENTLURE_STATE_DIR/report.code"
+
+    - name: Retirer les leurres
+      if: inputs.step == 'check' && always()
+      shell: bash
+      env:
+        AGENTLURE_STATE_DIR: ${{ runner.temp }}/agentlure
+        TARGET: ${{ inputs.path }}
+        PACKS: ${{ inputs.packs }}
+      run: |
+        AL="$AGENTLURE_STATE_DIR/venv/bin/agentlure"
+        [ -x "$AL" ] || exit 0
+        if [[ ",$PACKS," == *",repo,"* ]]; then "$AL" remove "$TARGET" --force || true; fi
+        if [[ ",$PACKS," == *",workstation,"* ]]; then "$AL" remove --pack workstation --force || true; fi
+        sudo -n chown -R "$(id -u):$(id -g)" "$AGENTLURE_STATE_DIR" 2> /dev/null || true
+
+    - name: Garder les alertes
+      if: inputs.step == 'check' && inputs.upload == 'true' && always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: agentlure-alerts-${{ github.job }}-${{ github.run_attempt }}
+        path: |
+          ${{ runner.temp }}/agentlure/alerts.jsonl
+          ${{ runner.temp }}/agentlure/*.log
+        if-no-files-found: ignore
+
+    - name: Verdict
+      if: inputs.step == 'check'
+      shell: bash
+      env:
+        AGENTLURE_STATE_DIR: ${{ runner.temp }}/agentlure
+      run: exit "$(cat "$AGENTLURE_STATE_DIR/report.code" 2> /dev/null || echo 1)"

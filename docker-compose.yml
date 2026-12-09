@@ -1,0 +1,36 @@
+# AgentLure côté serveur : le serveur de rappel et l'envoi vers Elastic.
+#
+#   agentlure deploy                          # sur le poste, comme d'habitude
+#   docker compose up -d                      # remplace `agentlure serve`
+#   docker compose --profile elastic up -d    # + envoi vers Elasticsearch
+#
+# Le dossier d'état de l'hôte (registre des jetons, alertes) est monté dans /data,
+# avec ton uid pour que l'hôte et le conteneur écrivent les mêmes fichiers.
+# `watch` (fanotify, journaux des agents) tourne sur l'hôte.
+services:
+  serve:
+    image: ghcr.io/daren-houedanou/agentlure:latest
+    build: .
+    command: ["serve", "--host", "0.0.0.0", "--respond-key", "${AGENTLURE_RESPOND_KEY:-}"]
+    ports:
+      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:2222:2222"
+    user: "${AGENTLURE_UID:-1000}:${AGENTLURE_GID:-1000}"
+    volumes:
+      - ${AGENTLURE_STATE:-~/.local/state/agentlure}:/data
+    restart: unless-stopped
+
+  ship:
+    # envoie contacts, incidents et réponses à Elasticsearch (lance d'abord `agentlure elastic setup`)
+    image: ghcr.io/daren-houedanou/agentlure:latest
+    build: .
+    command: ["elastic", "ship", "--follow", "--es", "${ELASTIC_URL:-http://elasticsearch:9200}"]
+    environment:
+      ELASTIC_API_KEY: ${ELASTIC_API_KEY:-}
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:-}
+    user: "${AGENTLURE_UID:-1000}:${AGENTLURE_GID:-1000}"
+    volumes:
+      - ${AGENTLURE_STATE:-~/.local/state/agentlure}:/data
+    depends_on: [serve]
+    restart: unless-stopped
+    profiles: [elastic]
