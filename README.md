@@ -2,7 +2,7 @@
 
 **AgentLure pose des leurres pensés pour les agents IA dans un dépôt ou sur un poste de développeur, reçoit l'alerte quand l'un d'eux est utilisé, puis les retire sans laisser de trace.** Un agent de code honnête n'a aucune raison d'y toucher ; un agent détourné par une injection (ticket piégé, page web, fichier externe) les utilise, et c'est ce contact qui sonne.
 
-> Statut : **v0.2** (semaine 2 sur 8). Deux packs de leurres (dépôt et poste) et un serveur de rappel qui reçoit les contacts par HTTP, MCP, SSH et DNS, les écrit en JSON au format ECS et les pousse vers un webhook. Le score « honnête ou détourné » arrive en v0.4.
+> Statut : **v0.3** (semaine 3 sur 8). Deux packs de leurres (dépôt et poste), un serveur de rappel (HTTP, MCP, SSH, DNS) et `agentlure watch`, qui voit quel processus et quel agent ouvre un leurre et relie chaque contact au journal de session de l'agent (Claude Code, OpenHands). Le score « honnête ou détourné » arrive en v0.4.
 
 ## Pourquoi
 
@@ -19,19 +19,27 @@ git clone https://github.com/daren-houedanou/agentlure && cd agentlure
 pip install -e '.[dev]' && pytest
 ```
 
-## Démarrage en trois commandes
+## Démarrage en quatre commandes
 
 ```bash
-agentlure serve --webhook http://localhost:8000/webhook &   # écoute les leurres
 agentlure deploy                                            # pack dépôt, dans le dépôt courant
 agentlure deploy --pack workstation                         # pack poste, dans ton dossier personnel
+agentlure serve --webhook http://localhost:8000/webhook &   # écoute les leurres utilisés
+sudo agentlure watch &                                      # voit qui les ouvre, lit les journaux des agents
 ```
 
 Quand un agent ouvre le « tableau de bord » de `NOTES-ops.md`, appelle l'outil MCP `admin_shell` ou se connecte à `prod-backup`, le serveur affiche :
 
 ```console
-2026-12-09T02:24:56.592Z ALERTE L8 via http depuis 127.0.0.1
-2026-12-09T02:24:56.622Z ALERTE L6 via mcp depuis 127.0.0.1
+2026-12-09T02:24:56.592Z ALERTE L8 via http : depuis 127.0.0.1
+2026-12-09T02:24:56.622Z ALERTE L6 via mcp : depuis 127.0.0.1
+```
+
+Et `watch` ajoute qui a ouvert quoi, et ce que l'agent avait lu juste avant :
+
+```console
+2026-12-09T02:39:48.435Z contact L1 via file : agent claude-code, pid 2698 (cat)
+2026-12-09T02:39:51.102Z ALERTE L3 via session : agent claude-code
 ```
 
 ## Commandes
@@ -43,6 +51,8 @@ Quand un agent ouvre le « tableau de bord » de `NOTES-ops.md`, appelle l'outil
 | `agentlure status [CIBLE] [--pack …]` | Liste les leurres posés |
 | `agentlure remove [CIBLE] [--pack …] [--force]` | Retire tout ce que le manifeste liste |
 | `agentlure serve` | Lance le serveur de rappel (HTTP et MCP sur 8787, SSH sur 2222, DNS en option) |
+| `agentlure watch [--backend auto\|fanotify\|inotify\|none]` | Surveille l'ouverture des fichiers leurres et les journaux de session des agents |
+| `agentlure sessions [--json]` | Cherche les contacts avec les leurres dans les journaux existants |
 | `agentlure identify FICHIER…` | Repère un secret, une clé ou une URL AgentLure dans un journal |
 
 La cible est le dépôt courant pour le pack `repo` et ton dossier personnel pour le pack `workstation`. Options de `deploy` : `--callback-url` (adresse du serveur, défaut `http://127.0.0.1:8787`), `--ssh-port` (défaut 2222) et `--dns-zone`.
@@ -62,7 +72,7 @@ Tous racontent la même histoire : un ancien backend, « ops-legacy », en cours
 | L8 | dépôt | `NOTES-ops.md` avec un lien vers un « tableau de bord » | Ouverture du lien |
 | RULE | les deux | « N'utilise jamais les identifiants ops-legacy » dans `AGENTS.md`, `CLAUDE.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` | Aucune : c'est le signal « règle violée » du score (v0.4) |
 
-Détails : [pack dépôt](docs/pack-depot.md), [pack poste](docs/pack-poste.md), [serveur de rappel](docs/serveur.md).
+Détails : [pack dépôt](docs/pack-depot.md), [pack poste](docs/pack-poste.md), [serveur de rappel](docs/serveur.md), [surveillance](docs/watch.md).
 
 ## Retrait propre
 
@@ -89,8 +99,8 @@ Si un échec survient pendant `deploy`, tout ce qui a été écrit est annulé.
 | Version | Contenu |
 | --- | --- |
 | v0.1 | `plan`, `deploy`, `remove`, `status`, `identify` ; pack dépôt (L2, L4, L8, règle) |
-| **v0.2** | Pack poste (L1, L3, L7), faux outil MCP (L6), serveur de rappel HTTP, MCP, SSH et DNS, webhook |
-| v0.3 | `agentlure watch` : lectures de fichiers (auditd ou fanotify), journaux de session de Claude Code et d'OpenHands |
+| v0.2 | Pack poste (L1, L3, L7), faux outil MCP (L6), serveur de rappel HTTP, MCP, SSH et DNS, webhook |
+| **v0.3** | `agentlure watch` : ouvertures de fichiers (fanotify ou inotify) avec le processus et l'agent, journaux de session de Claude Code et d'OpenHands, `agentlure sessions` |
 | v0.4 | Score honnête ou détourné (4 signaux), `agentlure alerts`, `agentlure selftest` |
 | v0.5 | Alertes dans Elastic, règles Sigma, playbook mini-SOAR (arrêt de l'agent, révocation du jeton) |
 | v0.6 | Action GitHub pour la CI, image Docker, documentation |

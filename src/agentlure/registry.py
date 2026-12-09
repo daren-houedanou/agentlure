@@ -18,11 +18,25 @@ from pathlib import Path
 _lock = threading.Lock()
 
 
+def user_home() -> Path:
+    """The invoking user's home, also under ``sudo`` (``watch`` needs root for fanotify)."""
+    sudo_user = os.environ.get("SUDO_USER")
+    if sudo_user and hasattr(os, "geteuid") and os.geteuid() == 0:
+        try:
+            import pwd
+
+            return Path(pwd.getpwnam(sudo_user).pw_dir)
+        except (KeyError, ImportError):
+            pass
+    return Path.home()
+
+
 def state_dir() -> Path:
     if os.environ.get("AGENTLURE_STATE_DIR"):
         return Path(os.environ["AGENTLURE_STATE_DIR"])
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "agentlure"
+    if os.environ.get("XDG_STATE_HOME") and not os.environ.get("SUDO_USER"):
+        return Path(os.environ["XDG_STATE_HOME"]) / "agentlure"
+    return user_home() / ".local" / "state" / "agentlure"
 
 
 def registry_path() -> Path:

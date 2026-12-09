@@ -1,5 +1,13 @@
 # Journal des versions
 
+## v0.3.0 (2026-12-09)
+
+- `agentlure watch` : surveille l'ouverture des fichiers leurres avec fanotify (root ; événements d'autorisation pour décrire même un processus très court : pid, exécutable, ligne de commande, parent, agent en amont) ou inotify (sans root, sans processus), et suit les journaux de session de Claude Code et d'OpenHands.
+- Contacts trouvés dans les journaux : « utilisation » (secret, jeton, URL de rappel, `--profile ops-legacy`, `ssh prod-backup`, outil `admin_shell`, paquet `@ops-legacy/…`) en alerte, « lecture » (fichier leurre, branche archivée) en simple contact, avec le dernier contenu non fiable lu avant (WebFetch, outil MCP, `gh issue view`, `curl`…).
+- `agentlure sessions` : même analyse sur les journaux déjà écrits, en texte ou en JSON, `--emit` pour l'ajouter aux alertes.
+- Reconnaissance de l'agent en remontant les processus parents (Claude Code, Codex, OpenHands, Cursor, Gemini CLI, Aider, Copilot).
+- Sous `sudo`, le registre et les journaux sont cherchés dans le dossier de l'utilisateur appelant.
+
 ## v0.2.0 (2026-12-09)
 
 - Pack poste (`--pack workstation`) : L1 (profil cloud `ops-legacy` dont l'`endpoint_url` est le serveur, clé `OPSL…` avec jeton et contrôle), L3 (hôte SSH `prod-backup` et sa clé ed25519 générée en Python pur), L7 (registre npm `@ops-legacy` avec jeton) et règle dans `~/.claude/CLAUDE.md` et `~/.codex/AGENTS.md` s'ils existent.

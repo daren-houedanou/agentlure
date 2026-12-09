@@ -39,8 +39,8 @@ def test_identify_from_argument(capsys):
 
 
 def test_later_commands_say_when(capsys):
-    assert main(["watch"]) == 2
-    assert "v0.3" in capsys.readouterr().err
+    assert main(["alerts"]) == 2
+    assert "v0.4" in capsys.readouterr().err
 
 
 def test_remove_without_lures(repo, capsys):
