@@ -20,6 +20,8 @@ classifiers = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]
+# only to regenerate the Elastic rules from rules/sigma (scripts/sigma_to_elastic.py)
+sigma = ["pysigma>=2.4,<3", "pysigma-backend-elasticsearch>=2.2,<3"]
 
 [project.scripts]
 agentlure = "agentlure.cli:main"

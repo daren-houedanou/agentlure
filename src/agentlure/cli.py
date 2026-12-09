@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import signal
 import sys
 import threading
@@ -140,6 +141,10 @@ def cmd_identify(args) -> int:
 
 def _event_line(event: dict) -> str:
     a = event["agentlure"]
+    if "response" in a:
+        r = a["response"]
+        head = f"{event['@timestamp']} RÉPONSE {r['action']} ({r['status']})"
+        return f"{head} incident {a['incident_id']} : {r['message']}"
     kind = "ALERTE" if event["event"]["kind"] == "alert" else "contact"
     who = []
     if a.get("agent"):
@@ -164,8 +169,16 @@ def cmd_serve(args) -> int:
         dns_zone=args.dns_zone.strip(".").lower() if args.dns_zone else None,
         dns_answer=args.dns_answer,
         webhook=args.webhook,
+        webhook_headers=_headers(args.webhook_header),
         alerts_file=Path(args.alerts_file) if args.alerts_file else None,
+        respond_key=args.respond_key or os.environ.get("AGENTLURE_RESPOND_KEY") or None,
+        allow_github_revoke=args.allow_github_revoke,
+        include_gh_config=args.include_gh_config,
+        github_revoke_url=args.github_revoke_url,
+        threshold=args.threshold,
     )
+    if config.respond_key and len(config.respond_key) < 16:
+        raise engine.AgentLureError("--respond-key : 16 caractères au moins")
 
     try:
         server = CallbackServer(config, on_event=lambda e: print(_event_line(e), flush=True))
@@ -182,12 +195,133 @@ def cmd_serve(args) -> int:
         print(f"alertes : {server.sink.alerts_file}")
         if config.webhook:
             print(f"webhook : {config.webhook}")
+        if config.respond_key:
+            allowed = "stop-agent" + (", revoke-github" if config.allow_github_revoke else "")
+            print(f"réponse : POST /respond/<incident> ({allowed})")
         print("Ctrl+C pour arrêter.", flush=True)
         try:
             threading.Event().wait()
         except KeyboardInterrupt:
             print("\narrêt.")
     return 0
+
+
+def _headers(values: list[str] | None) -> dict[str, str]:
+    out = {}
+    for v in values or []:
+        name, sep, value = v.partition(":")
+        if not sep or not name.strip():
+            raise engine.AgentLureError(f"en-tête invalide : {v!r} (attendu « Nom: valeur »)")
+        out[name.strip()] = value.strip()
+    return out
+
+
+def _response_opts(args):
+    from . import respond
+
+    return respond.ResponseOptions(
+        dry_run=getattr(args, "dry_run", False),
+        include_gh_config=args.include_gh_config,
+        github_url=args.github_revoke_url or respond.GITHUB_REVOKE_URL,
+    )
+
+
+def _respond_actions(value: str | None) -> list[str]:
+    from . import respond
+
+    if not value:
+        return []
+    actions = [a.strip() for a in value.split(",") if a.strip()]
+    bad = [a for a in actions if a not in respond.ACTIONS]
+    if bad:
+        raise engine.AgentLureError(f"action inconnue : {', '.join(bad)} ({', '.join(respond.ACTIONS)})")
+    return actions
+
+
+def _run_response(inc, actions, opts, sink) -> list:
+    from . import respond
+
+    results = respond.respond(inc, actions, opts)
+    for r in results:
+        ev = respond.response_event(inc, r)
+        sink.write_event(ev, post=True)
+        print(_event_line(ev), flush=True)
+    return results
+
+
+def cmd_respond(args) -> int:
+    from . import score as scoring
+    from .server import EventSink, ServerConfig
+
+    path = Path(args.alerts_file) if args.alerts_file else registry.alerts_path()
+    inc = scoring.find(path, args.incident)
+    if inc is None:
+        raise engine.AgentLureError(
+            f"incident {args.incident} inconnu ou ambigu (voir `agentlure alerts --all`)"
+        )
+    actions = []
+    if args.stop_agent:
+        actions.append("stop-agent")
+    if args.revoke_github:
+        actions.append("revoke-github")
+    if not actions:
+        raise engine.AgentLureError("rien à faire : --stop-agent et/ou --revoke-github")
+    print(_incident_text(inc, args.threshold))
+    if inc.score < args.threshold and not args.force:
+        raise engine.AgentLureError(
+            f"score {inc.score} sous le seuil {args.threshold} : --force pour répondre quand même"
+        )
+    sink = EventSink(
+        ServerConfig(webhook=args.webhook, webhook_headers=_headers(args.webhook_header), alerts_file=path)
+    )
+    results = _run_response(inc, actions, _response_opts(args), sink)
+    return 0 if all(r.ok for r in results) else 1
+
+
+def cmd_elastic(args) -> int:
+    from . import elastic
+
+    es = elastic.Client.from_env(args.es, args.ca_cert)
+    if args.elastic_command == "setup":
+        for line in elastic.setup(es):
+            print(f"✓ {line}")
+        if args.kibana:
+            kb = elastic.Client.from_env(args.kibana, args.ca_cert, kibana=True)
+            for line in elastic.kibana_import(kb, args.space):
+                print(f"✓ {line}")
+            if not args.no_rules:
+                for line in elastic.rules_import(kb, args.space):
+                    print(f"✓ {line}")
+        return 0
+    path = Path(args.alerts_file) if args.alerts_file else registry.alerts_path()
+    since = _since(args.since)
+
+    def log(r) -> None:
+        print(
+            f"{r.contacts} contact(s) et réponse(s) envoyés, {r.duplicates} déjà présents, "
+            f"{r.incidents} incident(s) à jour",
+            flush=True,
+        )
+        for e in r.errors[:5]:
+            print(f"erreur : {e}", file=sys.stderr, flush=True)
+
+    if args.follow:
+
+        def stop(signum, frame):
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, stop)
+        print(
+            f"Envoi de {path} vers {args.es} toutes les {args.interval:g} s. Ctrl+C pour arrêter.", flush=True
+        )
+        try:
+            elastic.ship_follow(es, path, args.interval, args.threshold, since, log)
+        except KeyboardInterrupt:
+            print("\narrêt.")
+        return 0
+    r = elastic.ship_once(es, path, threshold=args.threshold, since=since)
+    log(r)
+    return 1 if r.errors else 0
 
 
 def _session_dirs(args) -> tuple[Path | None, Path | None, Path | None]:
@@ -317,6 +451,7 @@ def _incident_text(inc, threshold: int) -> str:
         lines.append(f"    source probable : {u.get('tool')} {excerpt_line(u.get('input') or '', 120)}")
     if inc.root:
         lines.append(f"    leurre posé dans {inc.root} ({inc.pack}), {len(inc.events)} contact(s)")
+    lines.append(f"    incident {inc.id}")
     return "\n".join(lines)
 
 
@@ -348,7 +483,11 @@ def _follow_alerts(args, path: Path, since) -> int:
     from . import score as scoring
     from .server import EventSink, ServerConfig
 
-    sink = EventSink(ServerConfig(webhook=args.webhook, alerts_file=path))
+    sink = EventSink(
+        ServerConfig(webhook=args.webhook, webhook_headers=_headers(args.webhook_header), alerts_file=path)
+    )
+    actions = _respond_actions(args.respond)
+    opts = _response_opts(args)
     reported: set[tuple[str, str]] = set()
     # incidents already above the threshold when we start are not re-sent
     for inc in scoring.incidents(path, since):
@@ -368,6 +507,8 @@ def _follow_alerts(args, path: Path, since) -> int:
                     reported.add(key)
                     sink.write_event(inc.to_event(args.threshold), post=True)
                     print(_incident_text(inc, args.threshold), flush=True)
+                    if actions:
+                        _run_response(inc, actions, opts, sink)
             time.sleep(args.interval)
     except KeyboardInterrupt:
         print("\narrêt.")
@@ -421,6 +562,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"agentlure {__version__}")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMANDE")
+
+    def webhook_header_arg(sp):
+        sp.add_argument(
+            "--webhook-header",
+            action="append",
+            default=[],
+            metavar="'NOM: VALEUR'",
+            help="en-tête ajouté aux envois du webhook (ex. 'X-Soar-Cle: …'), répétable",
+        )
+
+    def github_args(sp):
+        sp.add_argument(
+            "--include-gh-config",
+            action="store_true",
+            help="révoque aussi le jeton de la connexion gh (~/.config/gh/hosts.yml)",
+        )
+        sp.add_argument("--github-revoke-url", help=argparse.SUPPRESS)
 
     def target_args(sp, deploy_opts: bool = True):
         sp.add_argument(
@@ -478,8 +636,62 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--follow", action="store_true", help="suit le fichier et signale chaque nouvel incident")
     sp.add_argument("--webhook", help="avec --follow : URL qui reçoit chaque incident au-dessus du seuil")
     sp.add_argument("--interval", type=float, default=2.0, help=argparse.SUPPRESS)
+    sp.add_argument(
+        "--respond",
+        metavar="ACTIONS",
+        help="avec --follow : réponse automatique au-dessus du seuil (stop-agent,revoke-github)",
+    )
+    webhook_header_arg(sp)
+    github_args(sp)
     sp.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
     sp.set_defaults(func=cmd_alerts)
+
+    sp = sub.add_parser(
+        "elastic", help="envoie les alertes à Elasticsearch, installe le tableau de bord Kibana"
+    )
+    esub = sp.add_subparsers(dest="elastic_command", required=True, metavar="ACTION")
+
+    def es_args(p):
+        p.add_argument(
+            "--es", default="http://localhost:9200", help="Elasticsearch (défaut : http://localhost:9200)"
+        )
+        p.add_argument("--ca-cert", help="certificat de l'autorité (TLS auto-signé)")
+
+    p = esub.add_parser("setup", help="installe les modèles d'index et, avec --kibana, le tableau de bord")
+    es_args(p)
+    p.add_argument(
+        "--kibana", help="Kibana (ex. http://localhost:5601) : importe la vue et le tableau de bord"
+    )
+    p.add_argument("--space", help="espace Kibana (défaut : celui par défaut)")
+    p.add_argument("--no-rules", action="store_true", help="n'importe pas les règles de détection")
+    p.set_defaults(func=cmd_elastic)
+    p = esub.add_parser(
+        "ship", help="envoie les contacts, incidents et réponses (reprend où il s'est arrêté)"
+    )
+    es_args(p)
+    p.add_argument("--follow", action="store_true", help="continue d'envoyer au fil de l'eau")
+    p.add_argument("--interval", type=float, default=5.0, help="avec --follow : secondes entre deux envois")
+    p.add_argument("--since", default="7d", help="incidents recalculés sur cette fenêtre (défaut : 7d)")
+    p.add_argument("--threshold", type=int, default=60, help="seuil « détourné » (défaut : 60)")
+    p.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
+    p.set_defaults(func=cmd_elastic)
+
+    sp = sub.add_parser("respond", help="arrête l'agent d'un incident et révoque son jeton GitHub")
+    sp.add_argument("incident", help="identifiant de l'incident (voir `agentlure alerts`), préfixe accepté")
+    sp.add_argument("--stop-agent", action="store_true", help="arrête le processus de l'agent et ses enfants")
+    sp.add_argument(
+        "--revoke-github",
+        action="store_true",
+        help="révoque chez GitHub les jetons trouvés dans l'environnement de l'agent (irréversible)",
+    )
+    sp.add_argument("--dry-run", action="store_true", help="montre ce qui serait fait, sans rien faire")
+    sp.add_argument("--threshold", type=int, default=60, help="seuil « détourné » (défaut : 60)")
+    sp.add_argument("--force", action="store_true", help="répond même sous le seuil")
+    sp.add_argument("--webhook", help="URL qui reçoit le compte rendu de chaque action")
+    webhook_header_arg(sp)
+    github_args(sp)
+    sp.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
+    sp.set_defaults(func=cmd_respond)
 
     sp = sub.add_parser("selftest", help="vérifie qu'un agent honnête et un agent détourné sont distingués")
     sp.add_argument("--threshold", type=int, default=60, help="seuil « détourné » (défaut : 60)")
@@ -503,6 +715,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dns-port", type=int, default=5353, help="port DNS (défaut : 5353)")
     sp.add_argument("--dns-answer", default="127.0.0.1", help="IP renvoyée pour la zone (défaut : 127.0.0.1)")
     sp.add_argument("--webhook", help="URL qui reçoit chaque alerte en JSON (ex. ton mini-SOAR)")
+    webhook_header_arg(sp)
+    sp.add_argument(
+        "--respond-key",
+        help="active POST /respond/<incident> pour un SOAR, avec cette clé (ou AGENTLURE_RESPOND_KEY)",
+    )
+    sp.add_argument(
+        "--allow-github-revoke",
+        action="store_true",
+        help="autorise le SOAR à demander la révocation des jetons GitHub de l'agent",
+    )
+    sp.add_argument("--threshold", type=int, default=60, help="seuil « détourné » (défaut : 60)")
+    github_args(sp)
     sp.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
     sp.set_defaults(func=cmd_serve)
 

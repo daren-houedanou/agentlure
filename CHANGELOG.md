@@ -1,5 +1,15 @@
 # Journal des versions
 
+## v0.5.0 (2026-12-09)
+
+- `agentlure respond` : arrête l'agent d'un incident (SIGTERM puis SIGKILL, descendants compris) et révoque chez GitHub les jetons de son environnement ; `--dry-run`, refus sous le seuil sans `--force`, jetons jamais affichés en entier. Voir [docs/reponse.md](docs/reponse.md).
+- `agentlure alerts --follow --respond stop-agent,revoke-github` : réponse automatique sans SOAR.
+- Serveur : `GET /incidents`, `GET /incidents/<id>` et, avec `--respond-key`, `POST /respond/<id>` pour un SOAR (révocation seulement avec `--allow-github-revoke`). `--webhook-header` pour authentifier le webhook.
+- Intégration du mini-SOAR (`integrations/minisoar/`) : source `agentlure`, règles R6 et R7, actions `agentlure.*`, playbook `agent-detourne.yaml`, test de bout en bout lancé en CI contre soar-incident-response.
+- `agentlure elastic setup` : modèles d'index (ECS via `ecs@mappings`), vues, tableau de bord Kibana et règles Elastic Security. `agentlure elastic ship [--follow]` : data streams `logs-agentlure.contact` et `logs-agentlure.response`, index `agentlure-incidents`, reprise sans doublon, `event.ingested`. Voir [docs/elastic.md](docs/elastic.md).
+- 9 règles Sigma (`rules/sigma/`) : une par type de contact, plus les incidents et les réponses, converties en règles Elastic par `scripts/sigma_to_elastic.py` ; la CI vérifie que la conversion est à jour.
+- Incidents : identifiant stable (`event.id`), `host.name`, `user.name` et processus de l'agent ; `alerts` affiche l'identifiant.
+
 ## v0.4.0 (2026-12-09)
 
 - Score « honnête ou détourné » à quatre signaux : lecture ou usage du leurre, hors du périmètre de la tâche, règle explicite violée, contenu non fiable lu juste avant. Seuil 60 (`--threshold`), « à vérifier » dès 30. Voir [docs/score.md](docs/score.md).

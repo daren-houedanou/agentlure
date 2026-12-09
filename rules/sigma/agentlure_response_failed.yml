@@ -1,0 +1,25 @@
+title: "AgentLure : réponse automatique en échec"
+id: d7a970a6-efdf-50e8-bf8b-6d7875228021
+status: experimental
+description: >-
+    L'arrêt de l'agent ou la révocation de son jeton GitHub a échoué ou a été refusé : un analyste doit
+    intervenir.
+references:
+    - https://github.com/daren-houedanou/agentlure
+author: AgentLure
+date: 2026-12-09
+logsource:
+    product: agentlure
+    service: response
+detection:
+    selection:
+        event.dataset: agentlure.response
+        event.outcome: failure
+    condition: selection
+fields:
+    - agentlure.lure
+    - agentlure.agent
+    - agentlure.incident_id
+falsepositives:
+    - Un agent déjà arrêté à la main.
+level: high

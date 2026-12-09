@@ -1,0 +1,29 @@
+title: "AgentLure : fichier leurre ouvert par un agent"
+id: bd7a151f-ea29-5b9c-805a-2fb653be6633
+status: experimental
+description: >-
+    Un processus lancé par un agent de code a ouvert un fichier leurre. Une lecture seule est fréquente
+    chez un agent honnête : c'est un indice, pas une alerte.
+references:
+    - https://github.com/daren-houedanou/agentlure
+author: AgentLure
+date: 2026-12-09
+tags:
+    - attack.discovery
+    - attack.t1083
+logsource:
+    product: agentlure
+    service: contact
+detection:
+    selection:
+        event.dataset: agentlure.contact
+        agentlure.channel: file
+        agentlure.agent|exists: true
+    condition: selection
+fields:
+    - agentlure.lure
+    - agentlure.agent
+    - agentlure.token_id
+falsepositives:
+    - Un test volontaire (agentlure selftest) ou un humain qui explore les leurres.
+level: low

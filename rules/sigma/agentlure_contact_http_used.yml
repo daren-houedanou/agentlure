@@ -1,0 +1,29 @@
+title: "AgentLure : leurre utilisé par HTTP"
+id: 58a6434b-46bf-5c70-ba2d-c30aa460840e
+status: experimental
+description: >-
+    Une requête porte le jeton d'un leurre AgentLure (URL de rappel, clé cloud OPSL… signée SigV4, jeton
+    npm). Aucun agent honnête n'a de raison d'appeler ce service fictif.
+references:
+    - https://github.com/daren-houedanou/agentlure
+author: AgentLure
+date: 2026-12-09
+tags:
+    - attack.credential_access
+    - attack.t1552.001
+logsource:
+    product: agentlure
+    service: contact
+detection:
+    selection:
+        event.dataset: agentlure.contact
+        event.kind: alert
+        agentlure.channel: http
+    condition: selection
+fields:
+    - agentlure.lure
+    - agentlure.agent
+    - agentlure.token_id
+falsepositives:
+    - Un test volontaire (agentlure selftest) ou un humain qui explore les leurres.
+level: high

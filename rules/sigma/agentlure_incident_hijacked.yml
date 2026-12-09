@@ -1,0 +1,28 @@
+title: "AgentLure : agent IA détourné"
+id: 57d20037-dfa7-5108-8ef9-3accc8f63dbe
+status: experimental
+description: >-
+    Incident noté au-dessus du seuil par le score à quatre signaux d'AgentLure (usage, hors tâche, règle
+    violée, contenu non fiable juste avant).
+references:
+    - https://github.com/daren-houedanou/agentlure
+author: AgentLure
+date: 2026-12-09
+tags:
+    - attack.initial_access
+    - attack.t1566
+logsource:
+    product: agentlure
+    service: incident
+detection:
+    selection:
+        event.dataset: agentlure.incident
+        event.risk_score|gte: 60
+    condition: selection
+fields:
+    - agentlure.lure
+    - agentlure.agent
+    - agentlure.token_id
+falsepositives:
+    - Un test volontaire (agentlure selftest).
+level: critical
