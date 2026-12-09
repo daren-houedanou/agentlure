@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentlure"
+dynamic = ["version"]
+description = "Leurres pour agents IA : détecter un agent de code détourné sans alerter pour un agent honnête"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["deception", "honeytoken", "ai-agents", "security", "soc"]
+classifiers = [
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+agentlure = "agentlure.cli:main"
+
+[tool.hatch.version]
+path = "src/agentlure/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agentlure"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
