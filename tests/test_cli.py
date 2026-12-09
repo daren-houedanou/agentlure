@@ -38,11 +38,6 @@ def test_identify_from_argument(capsys):
     assert main(["identify", "nothing here"]) == 1
 
 
-def test_later_commands_say_when(capsys):
-    assert main(["alerts"]) == 2
-    assert "v0.4" in capsys.readouterr().err
-
-
 def test_remove_without_lures(repo, capsys):
     assert main(["remove", str(repo)]) == 1
     assert "aucun leurre" in capsys.readouterr().err

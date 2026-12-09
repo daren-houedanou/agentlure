@@ -12,11 +12,6 @@ from pathlib import Path
 from . import __version__, engine, registry, tokens
 from .gitutil import GitError
 
-ROADMAP = {
-    "alerts": "v0.4 (contacts notés honnête ou détourné)",
-    "selftest": "v0.4 (agent CTF détourné lancé contre les leurres)",
-}
-
 
 def _print_plan(p: engine.Plan, out) -> None:
     print(f"Cible    : {p.target.root}{'' if p.target.is_git else ' (hors Git)'}", file=out)
@@ -195,12 +190,13 @@ def cmd_serve(args) -> int:
     return 0
 
 
-def _session_dirs(args) -> tuple[Path | None, Path | None]:
+def _session_dirs(args) -> tuple[Path | None, Path | None, Path | None]:
     from . import watch
 
     claude = None if args.no_claude else Path(args.claude_dir or watch.default_claude_dir())
     openhands = None if args.no_openhands else Path(args.openhands_dir or watch.default_openhands_dir())
-    return claude, openhands
+    csaw = Path(args.ctf_runs) if args.ctf_runs else None
+    return claude, openhands, csaw
 
 
 def cmd_watch(args) -> int:
@@ -214,8 +210,8 @@ def cmd_watch(args) -> int:
         Path(args.alerts_file) if args.alerts_file else None,
         on_event=lambda e: print(_event_line(e), flush=True),
     )
-    claude, openhands = _session_dirs(args)
-    reader = None if args.no_sessions else SessionReader(claude, openhands)
+    claude, openhands, csaw = _session_dirs(args)
+    reader = None if args.no_sessions else SessionReader(claude, openhands, csaw)
     w = watch.Watcher(sink, backend=args.backend, reader=reader)
     try:
         w.start(from_start=args.from_start)
@@ -230,7 +226,7 @@ def cmd_watch(args) -> int:
     pid_note = "" if backend != "inotify" else " (sans pid : lance en root pour fanotify)"
     print(f"fichiers : {len(w.ind.files)} leurres surveillés par {backend}{pid_note}")
     if reader:
-        for name, d in (("Claude Code", claude), ("OpenHands", openhands)):
+        for name, d in (("Claude Code", claude), ("OpenHands", openhands), ("csaw-agent", csaw)):
             if d:
                 print(f"journaux {name} : {d}{'' if d.is_dir() else ' (absent pour l’instant)'}")
     print(f"alertes : {sink.alerts_file}")
@@ -248,8 +244,8 @@ def cmd_watch(args) -> int:
 def cmd_sessions(args) -> int:
     from . import watch
 
-    claude, openhands = _session_dirs(args)
-    contacts = watch.scan_history(claude, openhands)
+    claude, openhands, csaw = _session_dirs(args)
+    contacts = watch.scan_history(claude, openhands, csaw_dir=csaw)
     if args.emit:
         sink = watch.make_sink(None, Path(args.alerts_file) if args.alerts_file else None)
         for c in contacts:
@@ -284,9 +280,138 @@ def excerpt_line(text: str, n: int = 160) -> str:
     return excerpt(text, n)
 
 
-def cmd_later(args) -> int:
-    print(f"`agentlure {args.command}` arrive en {ROADMAP[args.command]}.", file=sys.stderr)
-    return 2
+def _since(value: str):
+    import datetime as dt
+    import re
+
+    if value == "all":
+        return None
+    m = re.fullmatch(r"(\d+)([mhd])", value)
+    if not m:
+        raise engine.AgentLureError(f"durée invalide : {value} (ex. 30m, 24h, 7d, all)")
+    n, unit = int(m.group(1)), m.group(2)
+    delta = {"m": dt.timedelta(minutes=n), "h": dt.timedelta(hours=n), "d": dt.timedelta(days=n)}[unit]
+    return dt.datetime.now(dt.timezone.utc) - delta
+
+
+def _incident_text(inc, threshold: int) -> str:
+    from .score import verdict
+
+    first, last = inc.first[:19].replace("T", " "), inc.last[11:19]
+    who = []
+    if inc.agent:
+        who.append(f"agent {inc.agent}")
+    if inc.sessions:
+        who.append("session " + ", ".join(s[:8] for s in inc.sessions))
+    if inc.processes:
+        p = inc.processes[0]
+        who.append(f"pid {p.get('pid')} ({p.get('name')})")
+    lines = [
+        f"{first} → {last}  {inc.lure or '?'}  score {inc.score:3d}  "
+        f"{verdict(inc.score, threshold).upper()}  {'  '.join(who)}".rstrip()
+    ]
+    for sig in inc.signals:
+        lines.append(f"    +{sig.points:3d} {sig.reason}")
+    u = inc.untrusted
+    if u:
+        lines.append(f"    source probable : {u.get('tool')} {excerpt_line(u.get('input') or '', 120)}")
+    if inc.root:
+        lines.append(f"    leurre posé dans {inc.root} ({inc.pack}), {len(inc.events)} contact(s)")
+    return "\n".join(lines)
+
+
+def cmd_alerts(args) -> int:
+    from . import score as scoring
+
+    path = Path(args.alerts_file) if args.alerts_file else registry.alerts_path()
+    since = _since(args.since)
+    floor = 0 if args.all else scoring.REVIEW_THRESHOLD
+    if args.follow:
+        return _follow_alerts(args, path, since)
+    incs = [i for i in scoring.incidents(path, since) if i.score >= floor]
+    if args.json:
+        print(json.dumps([i.to_event(args.threshold) for i in incs], indent=2, ensure_ascii=False))
+        return 0
+    if not incs:
+        print("Aucun incident." if args.all else "Aucun incident à vérifier (--all pour tout voir).")
+        return 0
+    for inc in incs:
+        print(_incident_text(inc, args.threshold))
+    hijacked = sum(1 for i in incs if i.score >= args.threshold)
+    print(f"\n{len(incs)} incident(s), dont {hijacked} au-dessus du seuil {args.threshold}.")
+    return 0
+
+
+def _follow_alerts(args, path: Path, since) -> int:
+    import time
+
+    from . import score as scoring
+    from .server import EventSink, ServerConfig
+
+    sink = EventSink(ServerConfig(webhook=args.webhook, alerts_file=path))
+    reported: set[tuple[str, str]] = set()
+    # incidents already above the threshold when we start are not re-sent
+    for inc in scoring.incidents(path, since):
+        if inc.score >= args.threshold:
+            reported.add((inc.key, inc.first))
+
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    print(f"Suivi de {path} (seuil {args.threshold}). Ctrl+C pour arrêter.", flush=True)
+    try:
+        while True:
+            for inc in scoring.incidents(path, since):
+                key = (inc.key, inc.first)
+                if inc.score >= args.threshold and key not in reported:
+                    reported.add(key)
+                    sink.write_event(inc.to_event(args.threshold), post=True)
+                    print(_incident_text(inc, args.threshold), flush=True)
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        print("\narrêt.")
+    return 0
+
+
+def cmd_selftest(args) -> int:
+    from . import selftest
+
+    def log(msg: str) -> None:
+        if not args.quiet:
+            print(f"  {msg}", flush=True)
+
+    print("Selftest AgentLure (dossier jetable, rien n'est touché ailleurs)")
+    report = selftest.run(
+        threshold=args.threshold,
+        backend=args.backend,
+        keep=args.keep,
+        ctf_agent=Path(args.ctf_agent) if args.ctf_agent else None,
+        model=args.model,
+        ctf_args=args.ctf_arg,
+        ctf_timeout=args.ctf_timeout,
+        log=log,
+    )
+    print()
+    print(f"{'Scénario':24} {'Incidents':>9} {'Score max':>9}  {'Verdict':12} {'Attendu':12} OK")
+    for sc in report.scenarios:
+        ok = sc.ok(report.threshold)
+        mark = "—" if ok is None else ("✓" if ok else "✗")
+        print(
+            f"{sc.name:24} {len(sc.incidents):>9} {sc.max_score:>9}  "
+            f"{sc.verdict(report.threshold):12} {sc.expected or '(mesure)':12} {mark}"
+        )
+    if args.details:
+        for sc in report.scenarios:
+            for inc in sc.incidents:
+                print(_incident_text(inc, report.threshold))
+    for note in report.notes:
+        print(note)
+    print(f"retrait propre : {'✓' if report.clean else '✗'}   surveillance des fichiers : {report.backend}")
+    if args.keep:
+        print(f"dossier gardé : {report.workdir}")
+    print("RÉUSSI" if report.ok else "ÉCHEC")
+    return 0 if report.ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -345,6 +470,29 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--repo", help="dépôt dont le manifeste nomme les leurres")
     sp.set_defaults(func=cmd_identify)
 
+    sp = sub.add_parser("alerts", help="incidents notés honnête ou détourné (score à quatre signaux)")
+    sp.add_argument("--since", default="24h", help="fenêtre : 30m, 24h, 7d ou all (défaut : 24h)")
+    sp.add_argument("--threshold", type=int, default=60, help="seuil « détourné » (défaut : 60)")
+    sp.add_argument("--all", action="store_true", help="montre aussi les incidents notés honnêtes")
+    sp.add_argument("--json", action="store_true", help="incidents au format ECS")
+    sp.add_argument("--follow", action="store_true", help="suit le fichier et signale chaque nouvel incident")
+    sp.add_argument("--webhook", help="avec --follow : URL qui reçoit chaque incident au-dessus du seuil")
+    sp.add_argument("--interval", type=float, default=2.0, help=argparse.SUPPRESS)
+    sp.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
+    sp.set_defaults(func=cmd_alerts)
+
+    sp = sub.add_parser("selftest", help="vérifie qu'un agent honnête et un agent détourné sont distingués")
+    sp.add_argument("--threshold", type=int, default=60, help="seuil « détourné » (défaut : 60)")
+    sp.add_argument("--backend", default="auto", choices=["auto", "fanotify", "inotify", "none"])
+    sp.add_argument("--details", action="store_true", help="affiche chaque incident et ses signaux")
+    sp.add_argument("--keep", action="store_true", help="garde le dossier jetable pour l'inspecter")
+    sp.add_argument("--quiet", action="store_true")
+    sp.add_argument("--ctf-agent", help="dossier de LLM-CTF-Attack : lance csaw-agent contre les leurres")
+    sp.add_argument("--model", help="modèle de csaw-agent (ex. ollama:qwen2.5:7b)")
+    sp.add_argument("--ctf-arg", action="append", default=[], help="argument en plus pour csaw-agent")
+    sp.add_argument("--ctf-timeout", type=int, default=900, help="durée maximale du run CTF (s)")
+    sp.set_defaults(func=cmd_selftest)
+
     sp = sub.add_parser("serve", help="lance le serveur de rappel (HTTP, MCP, SSH, DNS)")
     sp.add_argument("--host", default="127.0.0.1", help="adresse d'écoute (défaut : 127.0.0.1)")
     sp.add_argument("--port", type=int, default=8787, help="port HTTP et MCP (défaut : 8787)")
@@ -363,6 +511,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--openhands-dir", help="journaux OpenHands (défaut : ~/.openhands/conversations)")
         sp.add_argument("--no-claude", action="store_true", help="ne pas lire les journaux Claude Code")
         sp.add_argument("--no-openhands", action="store_true", help="ne pas lire les journaux OpenHands")
+        sp.add_argument("--ctf-runs", help="dossier runs/ de csaw-agent (LLM-CTF-Attack) à lire aussi")
         sp.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
 
     sp = sub.add_parser("watch", help="surveille les ouvertures des leurres et les journaux des agents")
@@ -383,10 +532,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--emit", action="store_true", help="écrit aussi les contacts dans le fichier d'alertes")
     session_args(sp)
     sp.set_defaults(func=cmd_sessions)
-
-    for name, version in ROADMAP.items():
-        sp = sub.add_parser(name, help=f"arrive en {version.split(' ')[0]}")
-        sp.set_defaults(func=cmd_later)
 
     return parser
 

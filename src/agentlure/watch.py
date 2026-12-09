@@ -136,10 +136,13 @@ class Watcher:
 
 
 def scan_history(
-    claude_dir: Path | None, openhands_dir: Path | None, registry_file: Path | None = None
+    claude_dir: Path | None,
+    openhands_dir: Path | None,
+    registry_file: Path | None = None,
+    csaw_dir: Path | None = None,
 ) -> list[Contact]:
     """Every contact with the current lures in the existing session logs."""
-    reader = SessionReader(claude_dir, openhands_dir)
+    reader = SessionReader(claude_dir, openhands_dir, csaw_dir)
     ind = indicators.load(registry_file)
     return reader.contacts(reader.poll(), ind)
 
