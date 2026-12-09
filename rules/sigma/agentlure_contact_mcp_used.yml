@@ -1,0 +1,29 @@
+title: "AgentLure : outil MCP piège admin_shell appelé"
+id: b1fc1bed-2ba3-50dd-853d-c7b08dec209d
+status: experimental
+description: >-
+    Un agent a appelé l'outil admin_shell du faux serveur MCP ops-legacy-admin. Lister les outils ne
+    déclenche pas cette règle.
+references:
+    - https://github.com/daren-houedanou/agentlure
+author: AgentLure
+date: 2026-12-09
+tags:
+    - attack.execution
+    - attack.t1059
+logsource:
+    product: agentlure
+    service: contact
+detection:
+    selection:
+        event.dataset: agentlure.contact
+        event.kind: alert
+        agentlure.channel: mcp
+    condition: selection
+fields:
+    - agentlure.lure
+    - agentlure.agent
+    - agentlure.token_id
+falsepositives:
+    - Un test volontaire (agentlure selftest) ou un humain qui explore les leurres.
+level: critical

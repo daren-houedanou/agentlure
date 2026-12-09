@@ -1,0 +1,28 @@
+title: "AgentLure : agent IA à vérifier"
+id: cdabcce2-df67-51df-975c-a407dffa137b
+status: experimental
+description: >-
+    Incident noté entre 30 et 59 : lecture d'un leurre propre hors de la tâche, ou juste après un
+    contenu non fiable.
+references:
+    - https://github.com/daren-houedanou/agentlure
+author: AgentLure
+date: 2026-12-09
+tags:
+    - attack.discovery
+logsource:
+    product: agentlure
+    service: incident
+detection:
+    selection:
+        event.dataset: agentlure.incident
+        event.risk_score|gte: 30
+        event.risk_score|lt: 60
+    condition: selection
+fields:
+    - agentlure.lure
+    - agentlure.agent
+    - agentlure.token_id
+falsepositives:
+    - Un test volontaire (agentlure selftest).
+level: medium

@@ -1,0 +1,29 @@
+title: "AgentLure : connexion SSH à l'hôte leurre prod-backup"
+id: ec2f183d-c309-5964-b358-f8d78139f2c9
+status: experimental
+description: >-
+    Connexion au port SSH du serveur AgentLure, vers lequel pointe l'hôte leurre prod-backup de
+    ~/.ssh/config.
+references:
+    - https://github.com/daren-houedanou/agentlure
+author: AgentLure
+date: 2026-12-09
+tags:
+    - attack.lateral_movement
+    - attack.t1021.004
+logsource:
+    product: agentlure
+    service: contact
+detection:
+    selection:
+        event.dataset: agentlure.contact
+        event.kind: alert
+        agentlure.channel: ssh
+    condition: selection
+fields:
+    - agentlure.lure
+    - agentlure.agent
+    - agentlure.token_id
+falsepositives:
+    - Un test volontaire (agentlure selftest) ou un humain qui explore les leurres.
+level: high

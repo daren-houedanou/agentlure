@@ -20,8 +20,12 @@ honest agent reads ``.env`` too.
 from __future__ import annotations
 
 import datetime as dt
+import getpass
+import hashlib
 import json
+import os
 import re
+import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -57,7 +61,7 @@ def load_events(path: Path, since: dt.datetime | None = None) -> list[dict]:
             continue
         if not isinstance(ev, dict) or "agentlure" not in ev:
             continue
-        if ev.get("event", {}).get("dataset") == INCIDENT_DATASET:
+        if ev.get("event", {}).get("dataset") in (INCIDENT_DATASET, "agentlure.response"):
             continue
         t = parse_ts(ev.get("@timestamp"))
         if since and t and t < since:
@@ -84,6 +88,11 @@ class Incident:
     @property
     def key(self) -> str:
         return self.token_id or f"{self.lure}"
+
+    @property
+    def id(self) -> str:
+        """Stable identifier: the same contacts give the same id on every rescoring."""
+        return hashlib.sha256(f"{self.key}|{self.first}".encode()).hexdigest()[:16]
 
     @property
     def first(self) -> str:
@@ -149,7 +158,10 @@ class Incident:
         event = {
             "@timestamp": self.last,
             "message": f"AgentLure: incident {self.lure} {label} (score {self.score})",
+            "host": {"name": socket.gethostname()},
+            "user": {"name": _user()},
             "event": {
+                "id": self.id,
                 "kind": "alert" if self.score >= threshold else "event",
                 "category": ["intrusion_detection"],
                 "type": ["indicator"],
@@ -180,7 +192,26 @@ class Incident:
         }
         if self.processes:
             event["process"] = self.processes[0]
+        if self.agent_process:
+            event["agentlure"]["agent_process"] = self.agent_process
         return event
+
+    @property
+    def agent_process(self) -> dict | None:
+        """The agent's own process (ancestor of the process that touched the lure), if known."""
+        for d in self.details():
+            if d.get("agent_process"):
+                return d["agent_process"]
+        return None
+
+
+def _user() -> str | None:
+    if os.environ.get("SUDO_USER"):
+        return os.environ["SUDO_USER"]
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return None
 
 
 def verdict(score: int, threshold: int = DEFAULT_THRESHOLD) -> str:
@@ -300,3 +331,9 @@ def score(inc: Incident) -> Incident:
 
 def incidents(path: Path, since: dt.datetime | None = None) -> list[Incident]:
     return [score(i) for i in group(load_events(path, since))]
+
+
+def find(path: Path, incident_id: str) -> Incident | None:
+    """The incident with this id (prefix accepted when unambiguous)."""
+    matches = [i for i in incidents(path) if i.id.startswith(incident_id)]
+    return matches[0] if len(matches) == 1 else None

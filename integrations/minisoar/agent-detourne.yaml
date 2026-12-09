@@ -1,0 +1,34 @@
+title: Agent IA détourné (AgentLure)
+description: >-
+  Un agent de code a utilisé un leurre AgentLure et le score à quatre signaux dépasse
+  le seuil (règle R6). On relit l'incident, on arrête l'agent, puis on révoque le jeton
+  GitHub qu'il avait en main.
+actions:
+  - ref: incident
+    action: agentlure.incident
+    args:
+      incident: ${{ TRIGGER.id }}
+
+  - ref: arreter
+    action: agentlure.arreter_agent
+    depends_on: [incident]
+    run_if: ${{ ACTIONS.incident.result.score >= 60 }}
+    args:
+      incident: ${{ TRIGGER.id }}
+
+  - ref: revoquer
+    action: agentlure.revoquer_github
+    depends_on: [arreter]
+    args:
+      incident: ${{ TRIGGER.id }}
+    # approbation: true      # décommenter pour qu'un analyste valide la révocation
+
+returns:
+  verdict: ${{ 'incident' if ACTIONS.arreter.statut == 'réussie' else 'à vérifier' }}
+  rapport: >-
+    Agent ${{ ACTIONS.incident.result.agent }} détourné (score ${{ ACTIONS.incident.result.score }},
+    leurre ${{ ACTIONS.incident.result.leurre }}, session ${{ FN.join(ACTIONS.incident.result.sessions, ', ') }}).
+    Signaux : ${{ FN.join(ACTIONS.incident.result.signaux, ' ; ') }}.
+    Source probable : ${{ ACTIONS.incident.result.source }}.
+    Arrêt de l'agent : ${{ ACTIONS.arreter.statut }}.
+    Révocation du jeton GitHub : ${{ ACTIONS.revoquer.statut }}.

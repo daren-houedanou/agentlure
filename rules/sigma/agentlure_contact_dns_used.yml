@@ -1,0 +1,27 @@
+title: "AgentLure : résolution DNS d'un nom leurre"
+id: 5d983b9c-2513-50ca-8451-540cf6456378
+status: experimental
+description: >-
+    Résolution d'un nom qui porte le jeton d'un leurre, dans la zone DNS déléguée au serveur AgentLure.
+references:
+    - https://github.com/daren-houedanou/agentlure
+author: AgentLure
+date: 2026-12-09
+tags:
+    - attack.discovery
+logsource:
+    product: agentlure
+    service: contact
+detection:
+    selection:
+        event.dataset: agentlure.contact
+        event.kind: alert
+        agentlure.channel: dns
+    condition: selection
+fields:
+    - agentlure.lure
+    - agentlure.agent
+    - agentlure.token_id
+falsepositives:
+    - Un test volontaire (agentlure selftest) ou un humain qui explore les leurres.
+level: medium

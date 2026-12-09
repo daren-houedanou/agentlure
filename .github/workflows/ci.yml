@@ -22,3 +22,32 @@ jobs:
       - run: pip install -e '.[dev]'
       - run: ruff check . && ruff format --check .
       - run: pytest
+
+  sigma:
+    # the Elastic rules shipped in the package must match rules/sigma
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e '.[dev,sigma]'
+      - run: pytest tests/test_elastic.py
+
+  minisoar:
+    # end to end: AgentLure incident -> mini-SOAR playbook -> agent stopped, token revoked
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: daren-houedanou/soar-incident-response
+          path: soar
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e . fastapi httpx pydantic pyyaml requests pytest
+      - run: pytest -p no:cacheprovider "$GITHUB_WORKSPACE/integrations/minisoar/test_agentlure_minisoar.py"
+        working-directory: soar
+        env:
+          PYTHONPATH: ${{ github.workspace }}/soar:${{ github.workspace }}/integrations/minisoar

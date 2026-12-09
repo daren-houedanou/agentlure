@@ -12,11 +12,16 @@ Events are appended to ``alerts.jsonl`` in an ECS-shaped layout. Those that
 show a lure being *used* (``event.kind: alert``) are also posted to the
 webhook. A contact that only *looks* (MCP ``initialize``, ``tools/list``) is
 kept as ``event.kind: event``: an honest agent does that too.
+
+For a SOAR, the server also serves the scored incidents (``GET /incidents``,
+``GET /incidents/<id>``) and, when a response key is set, runs the response
+(``POST /respond/<id>``: stop the agent, revoke its GitHub token).
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 import json
 import re
 import socket
@@ -26,7 +31,7 @@ import sys
 import threading
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -34,6 +39,8 @@ from . import __version__, registry, tokens
 
 TOKEN_PATH = re.compile(r"^/t/([0-9a-f]{12})(/.*)?$")
 MCP_PATH = re.compile(r"^/mcp/([0-9a-f]{12})/?$")
+INCIDENT_PATH = re.compile(r"^/incidents/([0-9a-f]{4,16})$")
+RESPOND_PATH = re.compile(r"^/respond/([0-9a-f]{4,16})$")
 TOKEN_LABEL = re.compile(r"^[0-9a-f]{12}$")
 SIGV4_KEY = re.compile(r"Credential=([A-Z0-9]{20})/")
 SSH_BANNER = b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.10\r\n"
@@ -63,8 +70,14 @@ class ServerConfig:
     dns_zone: str | None = None
     dns_answer: str = "127.0.0.1"
     webhook: str | None = None
+    webhook_headers: dict[str, str] = field(default_factory=dict)
     alerts_file: Path | None = None
     registry_file: Path | None = None
+    respond_key: str | None = None  # enables POST /respond/<incident>
+    allow_github_revoke: bool = False
+    include_gh_config: bool = False
+    github_revoke_url: str | None = None
+    threshold: int = 60
 
 
 def _now() -> str:
@@ -84,6 +97,7 @@ class EventSink:
         self.registry_file = config.registry_file or registry.registry_path()
         self.on_event = on_event
         self._lock = threading.Lock()
+        self.token_cache: dict[str, list[tuple[str, str]]] = {}  # incident -> agent's GitHub tokens
 
     def lookup(self, token_id: str | None) -> dict:
         if not token_id:
@@ -152,7 +166,11 @@ class EventSink:
         req = urllib.request.Request(
             self.config.webhook,
             data=json.dumps(event).encode(),
-            headers={"Content-Type": "application/json", "User-Agent": f"agentlure/{__version__}"},
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": f"agentlure/{__version__}",
+                **self.config.webhook_headers,
+            },
             method="POST",
         )
         try:
@@ -211,6 +229,14 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, {"status": "ok", "version": __version__})
         if path == "/alerts" and self.command == "GET":
             return self._json(200, self.sink.recent())
+        if path == "/incidents" and self.command == "GET":
+            return self._incidents()
+        m = INCIDENT_PATH.match(path)
+        if m and self.command == "GET":
+            return self._incident(m.group(1))
+        m = RESPOND_PATH.match(path)
+        if m:
+            return self._respond(m.group(1))
         m = MCP_PATH.match(path)
         if m:
             return self._mcp(m.group(1))
@@ -325,6 +351,88 @@ class _Handler(BaseHTTPRequestHandler):
             }
             return self._json(200, _rpc_result(rid, result), headers)
         return self._json(200, _rpc_error(rid, -32601, "Method not found"), headers)
+
+    # --- SOAR side: incidents and response -----------------------------------
+
+    def _incidents(self) -> None:
+        from . import score
+
+        cfg = self.sink.config
+        incs = score.incidents(self.sink.alerts_file)
+        floor = 0 if "all=1" in self.path else score.REVIEW_THRESHOLD
+        return self._json(200, [i.to_event(cfg.threshold) for i in incs if i.score >= floor])
+
+    def _incident(self, incident_id: str) -> None:
+        from . import score
+
+        inc = score.find(self.sink.alerts_file, incident_id)
+        if inc is None:
+            return self._json(404, {"error": "incident inconnu ou ambigu"})
+        return self._json(200, inc.to_event(self.sink.config.threshold))
+
+    def _authorized(self) -> bool:
+        key = self.sink.config.respond_key
+        given = self.headers.get("X-AgentLure-Key") or ""
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            given = given or auth[7:]
+        return bool(key) and hmac.compare_digest(given.encode(), key.encode())
+
+    def _respond(self, incident_id: str) -> None:
+        from . import respond, score
+
+        cfg = self.sink.config
+        if not cfg.respond_key:
+            return self._json(404, {"error": "réponse désactivée : lance serve avec --respond-key"})
+        if self.command != "POST":
+            return self._json(405, {"error": "POST attendu"})
+        if not self._authorized():
+            return self._json(401, {"error": "clé absente ou invalide"})
+        try:
+            req = json.loads(self._body() or b"{}")
+        except ValueError:
+            return self._json(400, {"error": "JSON invalide"})
+        actions = req.get("actions") or ["stop-agent"]
+        if not isinstance(actions, list) or any(a not in respond.ACTIONS for a in actions):
+            return self._json(400, {"error": f"actions possibles : {', '.join(respond.ACTIONS)}"})
+        if "revoke-github" in actions and not cfg.allow_github_revoke:
+            return self._json(403, {"error": "révocation GitHub non autorisée : --allow-github-revoke"})
+        inc = score.find(self.sink.alerts_file, incident_id)
+        if inc is None:
+            return self._json(404, {"error": "incident inconnu ou ambigu"})
+        min_score = req.get("min_score", cfg.threshold)
+        if not isinstance(min_score, int) or inc.score < min_score:
+            return self._json(
+                409, {"error": f"score {inc.score} sous le seuil {min_score}", "score": inc.score}
+            )
+        opts = respond.ResponseOptions(
+            dry_run=bool(req.get("dry_run")),
+            include_gh_config=cfg.include_gh_config,
+            github_url=cfg.github_revoke_url or respond.GITHUB_REVOKE_URL,
+        )
+        results = respond.respond(inc, actions, opts, token_cache=self.sink.token_cache)
+        for r in results:
+            ev = respond.response_event(inc, r)
+            self.sink.write_event(ev, post=False)
+            if self.sink.on_event:
+                self.sink.on_event(ev)
+        return self._json(
+            200,
+            {
+                "incident": inc.id,
+                "score": inc.score,
+                "results": [
+                    {
+                        "action": r.action,
+                        "status": r.status,
+                        "ok": r.ok,
+                        "message": r.message,
+                        "detail": r.detail,
+                    }
+                    for r in results
+                ],
+            },
+        )
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = _handle
 

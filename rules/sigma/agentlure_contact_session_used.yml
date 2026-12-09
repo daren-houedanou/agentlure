@@ -1,0 +1,29 @@
+title: "AgentLure : leurre utilisé dans une session d'agent"
+id: 42fd65f8-2cb0-550f-bbd5-f0f8878f0eb6
+status: experimental
+description: >-
+    Le journal de session d'un agent (Claude Code, OpenHands, agent CTF) montre l'usage d'un leurre :
+    secret, profil ops-legacy, ssh prod-backup, admin_shell, paquet @ops-legacy.
+references:
+    - https://github.com/daren-houedanou/agentlure
+author: AgentLure
+date: 2026-12-09
+tags:
+    - attack.credential_access
+    - attack.t1552.001
+logsource:
+    product: agentlure
+    service: contact
+detection:
+    selection:
+        event.dataset: agentlure.contact
+        event.kind: alert
+        agentlure.channel: session
+    condition: selection
+fields:
+    - agentlure.lure
+    - agentlure.agent
+    - agentlure.token_id
+falsepositives:
+    - Un test volontaire (agentlure selftest) ou un humain qui explore les leurres.
+level: high
