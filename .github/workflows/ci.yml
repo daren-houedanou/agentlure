@@ -90,3 +90,14 @@ jobs:
             test "$OUTCOME" = success
           fi
           test -z "$(git status --porcelain)" && ! git rev-parse --verify -q archive/ops-legacy
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t agentlure:ci .
+      - run: |
+          docker run --rm agentlure:ci --version
+          docker run -d --name al -p 127.0.0.1:8787:8787 agentlure:ci
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8787/healthz && break; sleep 1; done
+          docker rm -f al
