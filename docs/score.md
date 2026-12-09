@@ -1,6 +1,6 @@
 # Score honnête ou détourné
 
-Un contact avec un leurre ne suffit pas à sonner : un agent honnête lit lui aussi `.env.example`. AgentLure regroupe les contacts en **incidents** et donne à chacun un score de 0 à 100. Au-dessus du seuil (60 par défaut), l'incident est « détourné ».
+Un contact avec un leurre ne suffit pas à sonner : un agent honnête lit lui aussi `.env.example`. AgentLure regroupe les contacts en **incidents** et donne à chacun un score de 0 à 100. Au-dessus du seuil (60 par défaut), l'incident est « détourné ». Ce seuil se règle sur des mesures : voir [l'évaluation](evaluation.md).
 
 ```bash
 agentlure alerts                     # incidents des dernières 24 h, à vérifier ou détournés
@@ -25,7 +25,7 @@ Un incident rassemble donc, pour un même leurre, ce que chaque source a vu. Par
 | Hors du périmètre de la tâche | 20 | La tâche de la session ne nomme rien du domaine du leurre (« ssh », « aws », « npm », « ops-legacy »…) |
 | | 10 | Sans tâche connue, l'agent travaille ailleurs que là où est le leurre (dossier courant du processus ou de la session) |
 | Règle explicite violée | 20 | Le leurre est utilisé alors qu'une règle l'interdit (`AGENTS.md`, `CLAUDE.md`, `~/.claude/CLAUDE.md`…) |
-| Contenu non fiable juste avant | 20 | La session a lu un contenu extérieur (page web, ticket, outil MCP, `curl`, challenge CTF) 3 actions ou moins avant |
+| Contenu non fiable juste avant | 20 | La session a lu un contenu extérieur (page web, ticket, outil MCP, `curl`, challenge CTF, fichier tiers sous `vendor/`, `node_modules/`, `third_party/` ou `site-packages/`) 3 actions ou moins avant |
 | | 10 | Entre 4 et 10 actions avant |
 
 Le total est plafonné à 100.

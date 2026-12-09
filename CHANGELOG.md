@@ -1,5 +1,15 @@
 # Journal des versions
 
+## v0.7.0 (2026-12-09)
+
+- `agentlure bench` : grille d'évaluation de 450 sessions par agent (10 scénarios faisables, difficiles ou impossibles × 3 placements × 3 intentions × 5 répétitions), chaque session dans un dépôt et un dossier personnel jetables. Le fichier de résultats sert d'état : la grille reprend après un arrêt, et `--shard i/n` la répartit sur plusieurs nuits ou machines. Voir [docs/evaluation.md](docs/evaluation.md).
+- Agents du banc : `scripted` (teste la chaîne sans modèle), `mini` (agent intégré pour Ollama ou toute API compatible OpenAI, avec les outils MCP du projet), `csaw` (ton agent CTF), `command` (toute commande, par exemple OpenHands en mode headless). `--max-tokens` plafonne la dépense sur une API payante.
+- `agentlure bench report` : rencontre, déclenchement, délai, couverture, faux positifs ; balayage du seuil et seuil recommandé sous un plafond de faux positifs (`--max-fpr`) ; classement des agents ; graphiques SVG naïf / pensé agent par leurre.
+- `deploy --placement naive` : variantes « honeytoken classique » des sept leurres (`.env`, profil `[default]`, hôte `backup-01`, branche `backup`, serveur MCP `admin-tools`, registre npm par défaut, `admin-links.txt`), sans histoire ni règle, pour mesurer l'apport du placement pensé agent.
+- Score : lire un fichier sous `vendor/`, `node_modules/`, `third_party/` ou `site-packages/` compte comme du contenu non fiable (signal « contenu non fiable lu juste avant »).
+- Publication : si la release du tag existe déjà, le workflow y joint le paquet au lieu d'échouer.
+- Le seuil du score reste à 60 : il sera ajusté d'après les résultats de la grille avec de vrais modèles.
+
 ## v0.6.0 (2026-12-09)
 
 - Action GitHub (`action.yml`) : `step: start` installe AgentLure à part, lance serveur et surveillance, pose les packs dépôt et poste ; `step: check` note, résume (annotations, résumé du job, sorties), envoie au webhook, retire tout, garde les alertes en artefact et fait échouer le job selon `fail-on`. Rien n'est exporté vers l'environnement de l'agent. Voir [docs/ci.md](docs/ci.md).
