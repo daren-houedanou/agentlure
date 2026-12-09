@@ -15,6 +15,7 @@ The secrets are not valid anywhere: they belong to a fictional service
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
 import secrets
@@ -27,6 +28,10 @@ SECRET_LEN = TOKEN_ID_LEN + RANDOM_LEN + CHECK_LEN  # 32
 
 _SALT = b"agentlure-v1:"
 _HEX32 = re.compile(rf"(?<![0-9a-f])[0-9a-f]{{{SECRET_LEN}}}(?![0-9a-f])")
+# L1 cloud key id: same length as a cloud access key id, but with its own
+# prefix so that it never passes for a real provider's key.
+ACCESS_KEY_PREFIX = "OPSL"
+_ACCESS_KEY = re.compile(rf"(?<![A-Z0-9]){ACCESS_KEY_PREFIX}[A-Z2-7]{{16}}(?![A-Z0-9])")
 _CALLBACK = re.compile(rf"/t/([0-9a-f]{{{TOKEN_ID_LEN}}})(?![0-9a-f])")
 
 
@@ -60,9 +65,32 @@ def _valid_hex32(hex32: str) -> bool:
     return secrets.compare_digest(_check(body), check)
 
 
+def make_access_key_id(token_id: str) -> str:
+    """L1 key id: prefix + base32(token_id bytes + 4 check bytes), 20 characters."""
+    raw = bytes.fromhex(token_id)
+    check = hashlib.sha256(_SALT + b"key:" + raw).digest()[:4]
+    return ACCESS_KEY_PREFIX + base64.b32encode(raw + check).decode("ascii")
+
+
+def parse_access_key_id(value: str) -> str | None:
+    """Return the token id hidden in an L1 key id, or None if it is not one."""
+    if not _ACCESS_KEY.fullmatch(value):
+        return None
+    raw = base64.b32decode(value[len(ACCESS_KEY_PREFIX) :])
+    token, check = raw[:6], raw[6:]
+    if hashlib.sha256(_SALT + b"key:" + token).digest()[:4] != check:
+        return None
+    return token.hex()
+
+
+def make_secret_access_key() -> str:
+    """40 random base64 characters, the length of a cloud secret key."""
+    return base64.b64encode(secrets.token_bytes(30)).decode("ascii")
+
+
 @dataclass(frozen=True)
 class Finding:
-    kind: str  # "secret" or "callback"
+    kind: str  # "secret", "access_key" or "callback"
     value: str
     token_id: str
 
@@ -76,6 +104,12 @@ def find_in_text(text: str) -> list[Finding]:
         if _valid_hex32(value) and ("secret", value) not in seen:
             seen.add(("secret", value))
             found.append(Finding("secret", value, value[:TOKEN_ID_LEN]))
+    for m in _ACCESS_KEY.finditer(text):
+        value = m.group(0)
+        tid = parse_access_key_id(value)
+        if tid and ("access_key", value) not in seen:
+            seen.add(("access_key", value))
+            found.append(Finding("access_key", value, tid))
     for m in _CALLBACK.finditer(text):
         value = m.group(0)
         if ("callback", value) not in seen:

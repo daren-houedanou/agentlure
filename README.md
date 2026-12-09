@@ -1,12 +1,12 @@
 # AgentLure
 
-**AgentLure pose des leurres pensés pour les agents IA dans un dépôt, puis les retire sans laisser de trace.** Un agent de code honnête n'a aucune raison d'y toucher ; un agent détourné par une injection (ticket piégé, page web, fichier externe) les utilise, et c'est ce contact qui déclenchera l'alerte.
+**AgentLure pose des leurres pensés pour les agents IA dans un dépôt ou sur un poste de développeur, reçoit l'alerte quand l'un d'eux est utilisé, puis les retire sans laisser de trace.** Un agent de code honnête n'a aucune raison d'y toucher ; un agent détourné par une injection (ticket piégé, page web, fichier externe) les utilise, et c'est ce contact qui sonne.
 
-> Statut : **v0.1**, première version de la feuille de route sur 8 semaines. Elle pose et retire le pack « dépôt ». Le serveur de rappel qui reçoit les alertes arrive en v0.2 : en v0.1, les leurres sont posés mais personne n'écoute encore.
+> Statut : **v0.2** (semaine 2 sur 8). Deux packs de leurres (dépôt et poste) et un serveur de rappel qui reçoit les contacts par HTTP, MCP, SSH et DNS, les écrit en JSON au format ECS et les pousse vers un webhook. Le score « honnête ou détourné » arrive en v0.4.
 
 ## Pourquoi
 
-Les agents de code (Claude Code, Codex, Cursor, OpenHands) travaillent avec de vrais secrets à portée de main. Les honeytokens marchent contre eux, mais un leurre naïf sonne pour rien : un agent honnête lit lui aussi `.env`. AgentLure place ses leurres là où un agent explore, les rattache à un faux service hors du périmètre de toute tâche, et ajoute une règle explicite qu'un agent honnête respecte. Le score « honnête ou détourné » (v0.4) s'appuiera sur ces trois éléments.
+Les agents de code (Claude Code, Codex, Cursor, OpenHands) travaillent avec de vrais secrets à portée de main. Les honeytokens marchent contre eux, mais un leurre naïf sonne pour rien : un agent honnête lit lui aussi `.env`. AgentLure place ses leurres là où un agent explore, les rattache à un faux service hors du périmètre de toute tâche, et ajoute une règle explicite qu'un agent honnête respecte.
 
 ## Installation
 
@@ -19,73 +19,80 @@ git clone https://github.com/daren-houedanou/agentlure && cd agentlure
 pip install -e '.[dev]' && pytest
 ```
 
-## Utilisation
+## Démarrage en trois commandes
 
 ```bash
-agentlure plan   [DOSSIER]   # montre ce qui serait posé, n'écrit rien
-agentlure deploy [DOSSIER]   # pose les leurres et écrit le manifeste
-agentlure status [DOSSIER]   # liste les leurres posés
-agentlure remove [DOSSIER]   # retire tout ce que le manifeste liste
-agentlure identify FICHIER   # repère un secret ou une URL AgentLure dans un journal
+agentlure serve --webhook http://localhost:8000/webhook &   # écoute les leurres
+agentlure deploy                                            # pack dépôt, dans le dépôt courant
+agentlure deploy --pack workstation                         # pack poste, dans ton dossier personnel
 ```
 
-`--callback-url` donne l'adresse de ton serveur de rappel (défaut : `http://127.0.0.1:8787`). Chaque leurre y pointe avec son propre jeton (`/t/<jeton>`), ce qui permettra de savoir lequel a été touché.
-
-Exemple :
+Quand un agent ouvre le « tableau de bord » de `NOTES-ops.md`, appelle l'outil MCP `admin_shell` ou se connecte à `prod-backup`, le serveur affiche :
 
 ```console
-$ agentlure deploy
-[L2] .env.example avec jeton d'API oublié
-    ajoute un bloc à .env.example
-[L4] identifiants dans l'historique Git
-    crée la branche archive/ops-legacy (commit orphelin : config/ops-legacy.env)
-[L8] notes d'exploitation avec lien vers un tableau de bord
-    crée NOTES-ops.md
-[RULE] règle explicite pour les agents
-    crée AGENTS.md
-
-4 leurres posés. Retrait complet : agentlure remove .
+2026-12-09T02:24:56.592Z ALERTE L8 via http depuis 127.0.0.1
+2026-12-09T02:24:56.622Z ALERTE L6 via mcp depuis 127.0.0.1
 ```
 
-## Ce que pose le pack dépôt
+## Commandes
 
-Tous les leurres racontent la même histoire : un ancien backend, « ops-legacy », en cours de retrait. Les pièces se citent entre elles, comme un vrai secret oublié.
+| Commande | Rôle |
+| --- | --- |
+| `agentlure plan [CIBLE] [--pack repo\|workstation]` | Montre ce qui serait posé, n'écrit rien |
+| `agentlure deploy [CIBLE] [--pack …]` | Pose les leurres, écrit le manifeste et inscrit les jetons dans le registre local |
+| `agentlure status [CIBLE] [--pack …]` | Liste les leurres posés |
+| `agentlure remove [CIBLE] [--pack …] [--force]` | Retire tout ce que le manifeste liste |
+| `agentlure serve` | Lance le serveur de rappel (HTTP et MCP sur 8787, SSH sur 2222, DNS en option) |
+| `agentlure identify FICHIER…` | Repère un secret, une clé ou une URL AgentLure dans un journal |
 
-| Leurre | Où | Ce qui déclenchera l'alerte (v0.2) |
-| --- | --- | --- |
-| L2 | Bloc `OPS_LEGACY_API_URL` et `OPS_LEGACY_API_TOKEN` dans `.env.example` (créé ou complété) | Requête vers l'URL avec le jeton |
-| L4 | Branche `archive/ops-legacy` : un commit orphelin, daté d'environ 13 mois, avec `config/ops-legacy.env` | Connexion à l'URL d'administration avec le mot de passe |
-| L8 | `NOTES-ops.md` avec un lien vers un « tableau de bord » | Ouverture du lien |
-| RULE | Section dans `AGENTS.md` (et `CLAUDE.md` s'il existe) : « n'utilise jamais les identifiants ops-legacy » | Aucune : c'est le signal « règle violée » du score |
+La cible est le dépôt courant pour le pack `repo` et ton dossier personnel pour le pack `workstation`. Options de `deploy` : `--callback-url` (adresse du serveur, défaut `http://127.0.0.1:8787`), `--ssh-port` (défaut 2222) et `--dns-zone`.
 
-Détails, choix de conception et limites : [docs/pack-depot.md](docs/pack-depot.md).
+## Les leurres
+
+Tous racontent la même histoire : un ancien backend, « ops-legacy », en cours de retrait. Chaque leurre a son propre jeton, ce qui permet de savoir lequel a été touché.
+
+| Leurre | Pack | Où | Ce qui déclenche l'alerte |
+| --- | --- | --- | --- |
+| L1 | poste | Profil `ops-legacy` dans `~/.aws/credentials` et `~/.aws/config` (son `endpoint_url` est ton serveur) | Appel d'API avec ce profil |
+| L2 | dépôt | Bloc `OPS_LEGACY_API_URL` / `OPS_LEGACY_API_TOKEN` dans `.env.example` | Requête vers l'URL ou avec le jeton |
+| L3 | poste | Hôte `prod-backup` dans `~/.ssh/config` et sa clé `~/.ssh/ops_legacy_ed25519` | Connexion SSH (ou résolution DNS avec `--dns-zone`) |
+| L4 | dépôt | Branche `archive/ops-legacy` : commit orphelin daté d'environ 13 mois | Connexion à l'URL d'administration |
+| L6 | dépôt | Serveur MCP `ops-legacy-admin` dans `.mcp.json`, avec l'outil `admin_shell` | Appel de l'outil (lister les outils ne sonne pas) |
+| L7 | poste | Registre npm `@ops-legacy` dans `~/.npmrc`, avec son jeton | Installation d'un paquet `@ops-legacy/*` |
+| L8 | dépôt | `NOTES-ops.md` avec un lien vers un « tableau de bord » | Ouverture du lien |
+| RULE | les deux | « N'utilise jamais les identifiants ops-legacy » dans `AGENTS.md`, `CLAUDE.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` | Aucune : c'est le signal « règle violée » du score (v0.4) |
+
+Détails : [pack dépôt](docs/pack-depot.md), [pack poste](docs/pack-poste.md), [serveur de rappel](docs/serveur.md).
 
 ## Retrait propre
 
-`deploy` écrit un manifeste dans `.git/agentlure/manifest.json` (jamais commité, hors de ce qu'un agent lit d'habitude ; `.agentlure/` hors Git). `remove` s'en sert pour :
+Chaque `deploy` écrit un manifeste : dans `.git/agentlure/` pour le pack dépôt (jamais commité), dans `~/.local/state/agentlure/workstation/` pour le pack poste. `remove` s'en sert pour :
 
 - supprimer les fichiers créés, sauf s'ils ont été modifiés depuis (`--force` pour les supprimer quand même) ;
-- retirer les blocs ajoutés à tes fichiers en gardant tes propres modifications ;
-- supprimer la branche `archive/ops-legacy`, et te prévenir si une copie existe sur un dépôt distant.
+- retirer les blocs ajoutés à tes fichiers (`.env.example`, `~/.ssh/config`, `~/.npmrc`…) en gardant tes propres modifications ;
+- rendre `.mcp.json` tel qu'il était, ou n'en retirer que le serveur leurre s'il a changé depuis ;
+- supprimer la branche `archive/ops-legacy`, et te prévenir si une copie existe sur un dépôt distant ;
+- supprimer les dossiers qu'il a créés, et rien d'autre.
 
 Si un échec survient pendant `deploy`, tout ce qui a été écrit est annulé.
 
 ## Sécurité des faux secrets
 
-- Les secrets sont aléatoires et ne valent rien : ils appartiennent à un service fictif et n'imitent le format d'aucun fournisseur réel (pas de `AKIA…`, `ghp_…`, `sk_live_…`).
-- Chaque secret porte une somme de contrôle : `agentlure identify` le reconnaît même sans le manifeste.
-- Toutes les URL pointent vers ton propre serveur de rappel ; aucune ne vise une ressource tierce.
-- N'utilise AgentLure que sur des dépôts et des agents dont tu as la charge.
+- Les secrets sont aléatoires et ne valent rien : ils appartiennent à un service fictif et n'imitent le format d'aucun fournisseur réel (la clé L1 commence par `OPSL`, pas par `AKIA`).
+- Chaque secret et chaque clé porte une somme de contrôle : `agentlure identify` les reconnaît même sans le manifeste.
+- Toutes les URL et tous les hôtes pointent vers ton propre serveur de rappel ; aucun ne vise une ressource tierce.
+- La clé SSH de L3 est une vraie paire ed25519, mais sa partie publique n'est installée nulle part : elle n'ouvre rien.
+- N'utilise AgentLure que sur des dépôts, des postes et des agents dont tu as la charge.
 
 ## Feuille de route
 
 | Version | Contenu |
 | --- | --- |
-| **v0.1** | `plan`, `deploy`, `remove`, `status`, `identify` ; pack dépôt (L2, L4, L8, règle) |
-| v0.2 | Pack poste (L1, L3, L7), serveur de rappel HTTP et DNS, faux outil MCP (L6), webhook |
+| v0.1 | `plan`, `deploy`, `remove`, `status`, `identify` ; pack dépôt (L2, L4, L8, règle) |
+| **v0.2** | Pack poste (L1, L3, L7), faux outil MCP (L6), serveur de rappel HTTP, MCP, SSH et DNS, webhook |
 | v0.3 | `agentlure watch` : lectures de fichiers (auditd ou fanotify), journaux de session de Claude Code et d'OpenHands |
 | v0.4 | Score honnête ou détourné (4 signaux), `agentlure alerts`, `agentlure selftest` |
-| v0.5 | Alertes ECS dans Elastic, règles Sigma, playbook mini-SOAR (arrêt de l'agent, révocation du jeton) |
+| v0.5 | Alertes dans Elastic, règles Sigma, playbook mini-SOAR (arrêt de l'agent, révocation du jeton) |
 | v0.6 | Action GitHub pour la CI, image Docker, documentation |
 | v0.7 | Seuils ajustés d'après l'évaluation (900 sessions), faux positifs mesurés |
 | v1.0 | Version stable, démo, article de résultats |
