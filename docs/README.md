@@ -12,6 +12,7 @@
 | [Réponse et mini-SOAR](reponse.md) | `agentlure respond`, l'API pour un SOAR, le playbook du mini-SOAR |
 | [Elastic et Sigma](elastic.md) | `agentlure elastic`, le tableau de bord Kibana, les règles |
 | [CI](ci.md) | L'action GitHub et `agentlure report` |
+| [Évaluation](evaluation.md) | `agentlure bench` : la grille de 900 sessions, les leurres naïfs, le réglage du seuil |
 
 ## En une page
 

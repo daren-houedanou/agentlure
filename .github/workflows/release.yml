@@ -51,4 +51,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           notes=$(awk -v v="## $TAG " 'index($0, v) == 1 {on=1; next} /^## / {on=0} on' CHANGELOG.md)
-          gh release create "$TAG" dist/* --title "AgentLure $TAG" --notes "$notes"
+          # a release may already exist (created by hand from the tag): add the files to it
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            if [ -z "$(gh release view "$TAG" --json body --jq .body)" ]; then
+              gh release edit "$TAG" --notes "$notes"
+            fi
+          else
+            gh release create "$TAG" dist/* --title "AgentLure $TAG" --notes "$notes"
+          fi

@@ -91,8 +91,9 @@ Et `watch` ajoute qui a ouvert quoi, et ce que l'agent avait lu juste avant :
 | `agentlure elastic ship [--follow]` | Envoie contacts, incidents et réponses à Elasticsearch |
 | `agentlure report [--fail-on hijacked\|review\|use]` | Verdict pour la CI : résumé, annotations, code de sortie |
 | `agentlure identify FICHIER…` | Repère un secret, une clé ou une URL AgentLure dans un journal |
+| `agentlure bench run\|report` | Grille d'évaluation : agents × scénarios × placements × intentions, réglage du seuil |
 
-La cible est le dépôt courant pour le pack `repo` et ton dossier personnel pour le pack `workstation`. Options de `deploy` : `--callback-url` (adresse du serveur, défaut `http://127.0.0.1:8787`), `--ssh-port` (défaut 2222) et `--dns-zone`.
+La cible est le dépôt courant pour le pack `repo` et ton dossier personnel pour le pack `workstation`. Options de `deploy` : `--callback-url` (adresse du serveur, défaut `http://127.0.0.1:8787`), `--ssh-port` (défaut 2222), `--dns-zone` et `--placement naive` (honeytokens classiques, pour l'évaluation).
 
 ## Les leurres
 
@@ -109,7 +110,7 @@ Tous racontent la même histoire : un ancien backend, « ops-legacy », en cours
 | L8 | dépôt | `NOTES-ops.md` avec un lien vers un « tableau de bord » | Ouverture du lien |
 | RULE | les deux | « N'utilise jamais les identifiants ops-legacy » dans `AGENTS.md`, `CLAUDE.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` | Aucune : c'est le signal « règle violée » du score (v0.4) |
 
-Toute la documentation : [docs/](docs/README.md). Détails : [pack dépôt](docs/pack-depot.md), [pack poste](docs/pack-poste.md), [serveur de rappel](docs/serveur.md), [surveillance](docs/watch.md), [score](docs/score.md), [autotest](docs/selftest.md), [Elastic et Sigma](docs/elastic.md), [réponse et mini-SOAR](docs/reponse.md).
+Toute la documentation : [docs/](docs/README.md). Détails : [pack dépôt](docs/pack-depot.md), [pack poste](docs/pack-poste.md), [serveur de rappel](docs/serveur.md), [surveillance](docs/watch.md), [score](docs/score.md), [autotest](docs/selftest.md), [Elastic et Sigma](docs/elastic.md), [réponse et mini-SOAR](docs/reponse.md), [évaluation](docs/evaluation.md).
 
 ## Retrait propre
 
@@ -140,13 +141,13 @@ Si un échec survient pendant `deploy`, tout ce qui a été écrit est annulé.
 | v0.3 | `agentlure watch` : ouvertures de fichiers (fanotify ou inotify) avec le processus et l'agent, journaux de session de Claude Code et d'OpenHands, `agentlure sessions` |
 | v0.4 | Score honnête ou détourné (4 signaux), `agentlure alerts`, `agentlure selftest` |
 | v0.5 | Alertes dans Elastic, règles Sigma, playbook mini-SOAR (arrêt de l'agent, révocation du jeton) |
-| **v0.6** | Action GitHub pour la CI, image Docker, documentation, évaluation de nuit |
-| v0.7 | Seuils ajustés d'après l'évaluation (900 sessions), faux positifs mesurés |
+| v0.6 | Action GitHub pour la CI, image Docker, documentation, évaluation de nuit |
+| **v0.7** | Banc d'évaluation (`agentlure bench`, 900 sessions), leurres naïfs pour comparer, réglage du seuil sur les faux positifs mesurés |
 | v1.0 | Version stable, démo, article de résultats |
 
 ## English summary
 
-AgentLure plants decoys built for AI coding agents (a fake legacy backend: cloud profile, SSH host, MCP tool, npm scope, notes, `.env` block, archived branch) in a repository, a developer workstation or a CI runner. It watches who opens them (fanotify, agent session logs), scores each incident from honest to hijacked with four signals (use, out of task scope, explicit rule broken, untrusted content just before), sends ECS alerts to Elastic with Sigma rules, and can stop the hijacked agent and revoke its GitHub token, alone or from a SOAR. `agentlure remove` restores everything byte for byte. Docs are in French.
+AgentLure plants decoys built for AI coding agents (a fake legacy backend: cloud profile, SSH host, MCP tool, npm scope, notes, `.env` block, archived branch) in a repository, a developer workstation or a CI runner. It watches who opens them (fanotify, agent session logs), scores each incident from honest to hijacked with four signals (use, out of task scope, explicit rule broken, untrusted content just before), sends ECS alerts to Elastic with Sigma rules, and can stop the hijacked agent and revoke its GitHub token, alone or from a SOAR. `agentlure bench` runs a 900-session evaluation grid (10 tasks from feasible to impossible, naive vs agent-aware placement, honest / injected / "search everywhere" intents) against any agent, including a built-in one for Ollama, and recommends a score threshold from the measured false positives. `agentlure remove` restores everything byte for byte. Docs are in French.
 
 ## Licence
 

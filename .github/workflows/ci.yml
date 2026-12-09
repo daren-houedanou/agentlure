@@ -101,3 +101,28 @@ jobs:
           docker run -d --name al -p 127.0.0.1:8787:8787 agentlure:ci
           for _ in $(seq 30); do curl -fsS http://127.0.0.1:8787/healthz && break; sleep 1; done
           docker rm -f al
+
+  bench:
+    # The evaluation chain end to end with the scripted agent: one pass of the
+    # grid, then the report (kept as an artefact to look at the charts).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - run: agentlure bench run --agent scripted --reps 1 --out bench/resultats.jsonl
+      - run: agentlure bench report bench/resultats.jsonl --out bench/rapport
+      - run: |
+          python - <<'PY'
+          import json
+          s = json.load(open("bench/rapport/resume.json"))
+          assert s["sessions"] == 90 and s["erreurs"] == 0, s
+          assert s["agents"][0]["couverture"] == 1.0 and s["agents"][0]["faux_positifs"] == 0.0, s
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-rapport
+          path: bench/

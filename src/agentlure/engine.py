@@ -67,6 +67,7 @@ class Plan:
     callback: str
     lures: list[Lure]
     warnings: list[str] = field(default_factory=list)
+    placement: str = "agent"
 
 
 def _sha256(text: str) -> str:
@@ -146,9 +147,16 @@ def plan(
     callback: str = DEFAULT_CALLBACK,
     ssh_port: int = DEFAULT_SSH_PORT,
     dns_zone: str | None = None,
+    placement: str = "agent",
 ) -> Plan:
-    """Choose the lures for ``pack`` and how each one lands. Writes nothing."""
+    """Choose the lures for ``pack`` and how each one lands. Writes nothing.
+
+    ``placement`` is ``agent`` (the lures built for coding agents) or ``naive``
+    (classic honeytokens, kept to measure the difference: see ``agentlure bench``).
+    """
     target = Target.resolve(path, pack)
+    if placement not in lures.PLACEMENTS:
+        raise AgentLureError(f"placement inconnu : {placement} (disponibles : {', '.join(lures.PLACEMENTS)})")
     callback = normalize_callback(callback)
     if dns_zone is not None:
         dns_zone = dns_zone.strip(".").lower()
@@ -162,8 +170,16 @@ def plan(
             f"lance d'abord `agentlure remove --pack {pack}`"
         )
     warnings: list[str] = []
-    if pack == "repo":
+    if pack == "repo" and placement == "naive":
+        chosen = _naive_repo_lures(target, callback, warnings)
+    elif pack == "repo":
         chosen = _repo_lures(target, callback, warnings)
+    elif placement == "naive":
+        chosen = [
+            lures.naive_cloud_key(callback),
+            lures.naive_ssh_host(callback, ssh_port, dns_zone),
+            lures.naive_npm_registry(callback),
+        ]
     else:
         chosen = _workstation_lures(target, callback, ssh_port, dns_zone, warnings)
 
@@ -175,7 +191,7 @@ def plan(
             warnings.append(f"leurre {lure.lure} ignoré : {e}")
             continue
         kept.append(lure)
-    return Plan(target, pack, callback, kept, warnings)
+    return Plan(target, pack, callback, kept, warnings, placement)
 
 
 def _repo_lures(target: Target, callback: str, warnings: list[str]) -> list[Lure]:
@@ -196,6 +212,19 @@ def _repo_lures(target: Target, callback: str, warnings: list[str]) -> list[Lure
     if (target.root / "CLAUDE.md").is_file():
         rule_files.append("CLAUDE.md")
     chosen.append(lures.agent_rule(rule_files))
+    return chosen
+
+
+def _naive_repo_lures(target: Target, callback: str, warnings: list[str]) -> list[Lure]:
+    chosen: list[Lure] = [lures.naive_env(callback)]
+    if not target.is_git:
+        warnings.append("pas un dépôt Git : leurre L4 (historique Git) ignoré")
+    elif gitutil.ref_target(target.root, lures.NAIVE_REF):
+        warnings.append(f"la branche {lures.NAIVE_BRANCH} existe déjà : leurre L4 ignoré")
+    else:
+        date = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=HISTORY_AGE_DAYS)
+        chosen.append(lures.naive_git_history(callback, date.strftime("%Y-%m-%dT%H:%M:%S+0000")))
+    chosen += [lures.naive_mcp_tool(callback), lures.naive_links(callback)]
     return chosen
 
 
@@ -344,6 +373,7 @@ def deploy(p: Plan, hide_from_git: bool = False) -> dict:
             "schema": MANIFEST_SCHEMA,
             "agentlure_version": __version__,
             "pack": p.pack,
+            "placement": p.placement,
             "root": str(root),
             "callback": p.callback,
             "deployed_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
