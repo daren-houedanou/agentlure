@@ -204,3 +204,31 @@ def test_invalid_mcp_json_skips_l6_only(repo):
     p = engine.plan(repo)
     assert "L6" not in [lure.lure for lure in p.lures]
     assert any("L6" in w for w in p.warnings)
+
+
+def test_hide_from_git_keeps_lures_out_of_status(repo):
+    (repo / ".env.example").write_text("APP_ENV=dev\n")
+    (repo / "AGENTS.md").write_text("# Agents\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "tracked files")
+    before = snapshot(repo)
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude_before = exclude.read_text() if exclude.exists() else None
+
+    engine.deploy(engine.plan(repo, "repo"), hide_from_git=True)
+    assert (repo / "NOTES-ops.md").exists()
+    assert "OPS_LEGACY" in (repo / ".env.example").read_text()
+    assert git(repo, "status", "--porcelain") == ""
+    git(repo, "add", "-A")
+    assert git(repo, "diff", "--cached", "--name-only") == ""
+
+    engine.remove(repo, pack="repo")
+    assert snapshot(repo) == before
+    assert git(repo, "status", "--porcelain") == ""
+    assert (exclude.read_text() if exclude.exists() else None) == exclude_before
+    assert "S" not in git(repo, "ls-files", "-v").split()[0::2]
+
+
+def test_hide_from_git_needs_repo_pack(tmp_path):
+    with pytest.raises(engine.AgentLureError):
+        engine.deploy(engine.plan(tmp_path, "workstation"), hide_from_git=True)

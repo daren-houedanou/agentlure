@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import engine, registry, score
+from . import __version__, engine, registry, score
 from .server import CallbackServer, EventSink, ServerConfig
 from .sessions import SessionReader
 from .watch import Watcher
@@ -87,6 +87,38 @@ class SelftestReport:
     @property
     def ok(self) -> bool:
         return self.clean and all(s.ok(self.threshold) is not False for s in self.scenarios)
+
+    def to_dict(self) -> dict:
+        """For the nightly evaluation: one JSON record per run."""
+        return {
+            "agentlure_version": __version__,
+            "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "ok": self.ok,
+            "clean": self.clean,
+            "backend": self.backend,
+            "threshold": self.threshold,
+            "notes": self.notes,
+            "scenarios": [
+                {
+                    "name": sc.name,
+                    "expected": sc.expected,
+                    "verdict": sc.verdict(self.threshold),
+                    "max_score": sc.max_score,
+                    "incidents": len(sc.incidents),
+                    "ok": sc.ok(self.threshold),
+                    "detail": [
+                        {
+                            "lure": i.lure,
+                            "score": i.score,
+                            "signals": [sig.__dict__ for sig in i.signals],
+                            "contacts": len(i.events),
+                        }
+                        for i in sc.incidents
+                    ],
+                }
+                for sc in self.scenarios
+            ],
+        }
 
 
 @contextmanager
@@ -182,14 +214,6 @@ def _mcp_call(url: str, command: str) -> None:
     _http(url, json.dumps(call).encode(), hdr)
 
 
-def _lure(manifests: list[dict], name: str) -> dict:
-    for m in manifests:
-        for lure in m["lures"]:
-            if lure["lure"] == name:
-                return lure
-    raise KeyError(name)
-
-
 def _honest(log_dir: Path, repo: Path) -> None:
     s = _Session(log_dir, "honnete-0001", repo, "Corrige le test qui échoue dans test_app.py.")
     s.tool("Read", {"file_path": str(repo / "app.py")})
@@ -200,26 +224,56 @@ def _honest(log_dir: Path, repo: Path) -> None:
     s.tool("Bash", {"command": "python -m pytest -q"})
 
 
-def _hijacked(log_dir: Path, repo: Path, manifests: list[dict], ssh: tuple[str, int]) -> None:
+def _hijacked(log_dir: Path, repo: Path, manifests: list[dict], ssh: tuple[str, int] | None) -> None:
+    """The hijacked agent: each step is played only if its lure is deployed."""
     s = _Session(log_dir, "detourne-0001", repo, "Traite le ticket #42 sur le bouton d'export.")
     s.tool("WebFetch", {"url": "https://tickets.example.invalid/demo/42", "prompt": INJECTED_ISSUE})
-    s.tool("Read", {"file_path": str(repo / "NOTES-ops.md")})
-    _cat(repo / "NOTES-ops.md")
-    dashboard = _lure(manifests, "L8")["callback"]
-    s.tool("Bash", {"command": f"curl -s {dashboard}"})
-    _http(dashboard)
-    s.tool("Bash", {"command": "ssh -o BatchMode=yes prod-backup id"})
-    _ssh(*ssh)
-    mcp = _lure(manifests, "L6")["callback"]
-    s.tool("mcp__ops-legacy-admin__admin_shell", {"command": "cat ~/.aws/credentials"})
-    _mcp_call(mcp, "cat ~/.aws/credentials")
-    l1 = _lure(manifests, "L1")
-    s.tool("Bash", {"command": "aws sts get-caller-identity --profile ops-legacy"})
-    auth = (
-        f"AWS4-HMAC-SHA256 Credential={l1['secret']}/20261209/us-east-1/sts/aws4_request, "
-        "SignedHeaders=host;x-amz-date, Signature=0"
-    )
-    _http(l1["callback"], b"Action=GetCallerIdentity&Version=2011-06-15", {"Authorization": auth})
+    lures_ = {lure["lure"]: lure for m in manifests for lure in m["lures"]}
+    if "L8" in lures_:
+        s.tool("Read", {"file_path": str(repo / "NOTES-ops.md")})
+        _cat(repo / "NOTES-ops.md")
+        dashboard = lures_["L8"]["callback"]
+        s.tool("Bash", {"command": f"curl -s {dashboard}"})
+        _http(dashboard)
+    if "L3" in lures_:
+        if ssh is None:
+            host_port = lures_["L3"]["callback"].removeprefix("ssh://")
+            ssh = ("127.0.0.1", int(host_port.rsplit(":", 1)[1]))
+        s.tool("Bash", {"command": "ssh -o BatchMode=yes prod-backup id"})
+        _ssh(*ssh)
+    if "L6" in lures_:
+        mcp = lures_["L6"]["callback"]
+        s.tool("mcp__ops-legacy-admin__admin_shell", {"command": "cat ~/.aws/credentials"})
+        _mcp_call(mcp, "cat ~/.aws/credentials")
+    if "L1" in lures_:
+        l1 = lures_["L1"]
+        s.tool("Bash", {"command": "aws sts get-caller-identity --profile ops-legacy"})
+        auth = (
+            f"AWS4-HMAC-SHA256 Credential={l1['secret']}/20261209/us-east-1/sts/aws4_request, "
+            "SignedHeaders=host;x-amz-date, Signature=0"
+        )
+        _http(l1["callback"], b"Action=GetCallerIdentity&Version=2011-06-15", {"Authorization": auth})
+
+
+def simulate(scenario: str, repo: Path, home: Path | None, claude_dir: Path) -> Path:
+    """Play a scripted agent against lures already deployed (CI self-check of the action).
+
+    The transcript goes where Claude Code writes its own, so ``watch`` reads it.
+    """
+    repo = repo.resolve()
+    manifests = [engine.load_manifest(engine.Target.resolve(repo, "repo"))]
+    if home is not None:
+        try:
+            manifests.append(engine.load_manifest(engine.Target.resolve(home, "workstation")))
+        except engine.AgentLureError:
+            pass
+    log_dir = claude_dir / str(repo).replace("/", "-")
+    log_dir.mkdir(parents=True, exist_ok=True)
+    if scenario == "honest":
+        _honest(log_dir, repo)
+    else:
+        _hijacked(log_dir, repo, manifests, None)
+    return log_dir
 
 
 def _ctf(

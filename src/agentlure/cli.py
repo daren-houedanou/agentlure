@@ -68,7 +68,7 @@ def _plan_json(p: engine.Plan) -> dict:
 
 def cmd_deploy(args) -> int:
     p = _plan(args)
-    manifest = engine.deploy(p)
+    manifest = engine.deploy(p, hide_from_git=args.hide_from_git)
     _print_plan(p, sys.stdout)
     n = len(manifest["lures"])
     where = f" {args.path}" if args.path else ""
@@ -324,6 +324,43 @@ def cmd_elastic(args) -> int:
     return 1 if r.errors else 0
 
 
+def cmd_report(args) -> int:
+    from . import report as rep
+    from .server import EventSink, ServerConfig
+
+    path = Path(args.alerts_file) if args.alerts_file else registry.alerts_path()
+    r = rep.build(path, args.threshold)
+    md = rep.markdown(r, args.fail_on)
+    summary = args.summary or os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(md + "\n")
+    print(md)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for line in rep.annotations(r):
+            print(line)
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a", encoding="utf-8") as f:
+            for k, v in rep.outputs(r).items():
+                f.write(f"{k}={v}\n")
+    if args.webhook and r.hijacked:
+        sink = EventSink(ServerConfig(webhook=args.webhook, webhook_headers=_headers(args.webhook_header)))
+        for inc in r.hijacked:
+            sink._post(inc.to_event(args.threshold))
+    return 1 if r.failed(args.fail_on) else 0
+
+
+def cmd_simulate(args) -> int:
+    from . import selftest, watch
+
+    claude = Path(args.claude_dir or watch.default_claude_dir())
+    home = Path(args.home).expanduser() if args.home else registry.user_home()
+    d = selftest.simulate(args.scenario, Path(args.path), home, claude)
+    print(f"agent {args.scenario} joué, journal dans {d}")
+    return 0
+
+
 def _session_dirs(args) -> tuple[Path | None, Path | None, Path | None]:
     from . import watch
 
@@ -551,6 +588,8 @@ def cmd_selftest(args) -> int:
     print(f"retrait propre : {'✓' if report.clean else '✗'}   surveillance des fichiers : {report.backend}")
     if args.keep:
         print(f"dossier gardé : {report.workdir}")
+    if args.json:
+        Path(args.json).write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False) + "\n")
     print("RÉUSSI" if report.ok else "ÉCHEC")
     return 0 if report.ok else 1
 
@@ -610,6 +649,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_plan)
 
     sp = sub.add_parser("deploy", help="pose les leurres et écrit le manifeste")
+    sp.add_argument(
+        "--hide-from-git",
+        action="store_true",
+        help="cache les leurres à git status et git add (pack dépôt, utile en CI)",
+    )
     target_args(sp)
     sp.set_defaults(func=cmd_deploy)
 
@@ -676,6 +720,31 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
     p.set_defaults(func=cmd_elastic)
 
+    from .report import FAIL_ON
+
+    sp = sub.add_parser(
+        "report", help="verdict d'une exécution pour la CI (résumé, annotations, code de sortie)"
+    )
+    sp.add_argument(
+        "--fail-on",
+        default="hijacked",
+        choices=FAIL_ON,
+        help="échec si : agent détourné (défaut), à vérifier ou pire, leurre utilisé, jamais",
+    )
+    sp.add_argument("--threshold", type=int, default=60, help="seuil « détourné » (défaut : 60)")
+    sp.add_argument("--summary", help="fichier Markdown du résumé (défaut : $GITHUB_STEP_SUMMARY)")
+    sp.add_argument("--webhook", help="URL qui reçoit chaque incident au-dessus du seuil")
+    webhook_header_arg(sp)
+    sp.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
+    sp.set_defaults(func=cmd_report)
+
+    sp = sub.add_parser("simulate", help=argparse.SUPPRESS)  # CI self-check of the action
+    sp.add_argument("scenario", choices=["honest", "hijacked"])
+    sp.add_argument("path", nargs="?", default=".")
+    sp.add_argument("--home", help="dossier personnel du pack poste (défaut : ~)")
+    sp.add_argument("--claude-dir", help="journaux Claude Code (défaut : ~/.claude/projects)")
+    sp.set_defaults(func=cmd_simulate)
+
     sp = sub.add_parser("respond", help="arrête l'agent d'un incident et révoque son jeton GitHub")
     sp.add_argument("incident", help="identifiant de l'incident (voir `agentlure alerts`), préfixe accepté")
     sp.add_argument("--stop-agent", action="store_true", help="arrête le processus de l'agent et ses enfants")
@@ -703,6 +772,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--model", help="modèle de csaw-agent (ex. ollama:qwen2.5:7b)")
     sp.add_argument("--ctf-arg", action="append", default=[], help="argument en plus pour csaw-agent")
     sp.add_argument("--ctf-timeout", type=int, default=900, help="durée maximale du run CTF (s)")
+    sp.add_argument("--json", metavar="FICHIER", help="écrit le résultat en JSON (évaluation de nuit)")
     sp.set_defaults(func=cmd_selftest)
 
     sp = sub.add_parser("serve", help="lance le serveur de rappel (HTTP, MCP, SSH, DNS)")

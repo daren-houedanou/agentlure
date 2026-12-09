@@ -108,3 +108,17 @@ def remote_copies(root: Path, branch: str) -> list[str]:
     """Remote-tracking refs that mirror ``branch`` (e.g. origin/archive/x)."""
     out = _git(root, "for-each-ref", "--format=%(refname:short)", "refs/remotes")
     return [r for r in out.splitlines() if r.split("/", 1)[-1] == branch]
+
+
+def is_tracked(root: Path, rel: str) -> bool:
+    try:
+        _git(root, "ls-files", "--error-unmatch", "--", rel)
+        return True
+    except GitError:
+        return False
+
+
+def set_skip_worktree(root: Path, rels: list[str], on: bool) -> None:
+    """Hide (or show again) local changes to tracked files from ``git status`` and ``git add``."""
+    if rels:
+        _git(root, "update-index", "--skip-worktree" if on else "--no-skip-worktree", "--", *rels)

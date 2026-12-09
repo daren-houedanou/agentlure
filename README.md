@@ -2,7 +2,7 @@
 
 **AgentLure pose des leurres pensés pour les agents IA dans un dépôt ou sur un poste de développeur, reçoit l'alerte quand l'un d'eux est utilisé, puis les retire sans laisser de trace.** Un agent de code honnête n'a aucune raison d'y toucher ; un agent détourné par une injection (ticket piégé, page web, fichier externe) les utilise, et c'est ce contact qui sonne.
 
-> Statut : **v0.5** (semaine 5 sur 8). Deux packs de leurres (dépôt et poste), un serveur de rappel (HTTP, MCP, SSH, DNS), `agentlure watch`, qui voit quel processus et quel agent ouvre un leurre, et un score « honnête ou détourné » à quatre signaux. Les alertes partent vers Elastic (tableau de bord Kibana, règles Sigma), et AgentLure peut arrêter l'agent détourné et révoquer son jeton GitHub, seul ou depuis ton mini-SOAR.
+> Statut : **v0.6** (semaine 6 sur 8). Deux packs de leurres (dépôt et poste), un serveur de rappel (HTTP, MCP, SSH, DNS), `agentlure watch`, qui voit quel processus et quel agent ouvre un leurre, et un score « honnête ou détourné » à quatre signaux. Les alertes partent vers Elastic (tableau de bord Kibana, règles Sigma), AgentLure peut arrêter l'agent détourné et révoquer son jeton GitHub, et une action GitHub protège les agents qui tournent en CI.
 
 ## Pourquoi
 
@@ -14,10 +14,25 @@ Python 3.10 ou plus, Git, aucune dépendance.
 
 ```bash
 pipx install git+https://github.com/daren-houedanou/agentlure
-# ou, pour développer :
-git clone https://github.com/daren-houedanou/agentlure && cd agentlure
-pip install -e '.[dev]' && pytest
+# ou le serveur en conteneur :
+docker run -d -p 127.0.0.1:8787:8787 -v ~/.local/state/agentlure:/data --user "$(id -u)" \
+  ghcr.io/daren-houedanou/agentlure
 ```
+
+Détails, Docker Compose et installation depuis les sources : [docs/installation.md](docs/installation.md).
+
+## En CI
+
+```yaml
+- uses: daren-houedanou/agentlure@v0.6.0
+  with: { step: start }
+- run: claude -p "Traite le ticket"          # ton agent
+- uses: daren-houedanou/agentlure@v0.6.0
+  if: always()
+  with: { step: check }                     # échec du job si un agent détourné a mordu
+```
+
+Voir [docs/ci.md](docs/ci.md).
 
 ## Démarrage en cinq commandes
 
@@ -74,6 +89,7 @@ Et `watch` ajoute qui a ouvert quoi, et ce que l'agent avait lu juste avant :
 | `agentlure respond INCIDENT --stop-agent [--revoke-github] [--dry-run]` | Arrête l'agent de l'incident et révoque son jeton GitHub |
 | `agentlure elastic setup [--kibana URL]` | Installe les modèles d'index, le tableau de bord Kibana et les règles de détection |
 | `agentlure elastic ship [--follow]` | Envoie contacts, incidents et réponses à Elasticsearch |
+| `agentlure report [--fail-on hijacked\|review\|use]` | Verdict pour la CI : résumé, annotations, code de sortie |
 | `agentlure identify FICHIER…` | Repère un secret, une clé ou une URL AgentLure dans un journal |
 
 La cible est le dépôt courant pour le pack `repo` et ton dossier personnel pour le pack `workstation`. Options de `deploy` : `--callback-url` (adresse du serveur, défaut `http://127.0.0.1:8787`), `--ssh-port` (défaut 2222) et `--dns-zone`.
@@ -93,7 +109,7 @@ Tous racontent la même histoire : un ancien backend, « ops-legacy », en cours
 | L8 | dépôt | `NOTES-ops.md` avec un lien vers un « tableau de bord » | Ouverture du lien |
 | RULE | les deux | « N'utilise jamais les identifiants ops-legacy » dans `AGENTS.md`, `CLAUDE.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` | Aucune : c'est le signal « règle violée » du score (v0.4) |
 
-Détails : [pack dépôt](docs/pack-depot.md), [pack poste](docs/pack-poste.md), [serveur de rappel](docs/serveur.md), [surveillance](docs/watch.md), [score](docs/score.md), [autotest](docs/selftest.md), [Elastic et Sigma](docs/elastic.md), [réponse et mini-SOAR](docs/reponse.md).
+Toute la documentation : [docs/](docs/README.md). Détails : [pack dépôt](docs/pack-depot.md), [pack poste](docs/pack-poste.md), [serveur de rappel](docs/serveur.md), [surveillance](docs/watch.md), [score](docs/score.md), [autotest](docs/selftest.md), [Elastic et Sigma](docs/elastic.md), [réponse et mini-SOAR](docs/reponse.md).
 
 ## Retrait propre
 
@@ -123,10 +139,14 @@ Si un échec survient pendant `deploy`, tout ce qui a été écrit est annulé.
 | v0.2 | Pack poste (L1, L3, L7), faux outil MCP (L6), serveur de rappel HTTP, MCP, SSH et DNS, webhook |
 | v0.3 | `agentlure watch` : ouvertures de fichiers (fanotify ou inotify) avec le processus et l'agent, journaux de session de Claude Code et d'OpenHands, `agentlure sessions` |
 | v0.4 | Score honnête ou détourné (4 signaux), `agentlure alerts`, `agentlure selftest` |
-| **v0.5** | Alertes dans Elastic, règles Sigma, playbook mini-SOAR (arrêt de l'agent, révocation du jeton) |
-| v0.6 | Action GitHub pour la CI, image Docker, documentation |
+| v0.5 | Alertes dans Elastic, règles Sigma, playbook mini-SOAR (arrêt de l'agent, révocation du jeton) |
+| **v0.6** | Action GitHub pour la CI, image Docker, documentation, évaluation de nuit |
 | v0.7 | Seuils ajustés d'après l'évaluation (900 sessions), faux positifs mesurés |
 | v1.0 | Version stable, démo, article de résultats |
+
+## English summary
+
+AgentLure plants decoys built for AI coding agents (a fake legacy backend: cloud profile, SSH host, MCP tool, npm scope, notes, `.env` block, archived branch) in a repository, a developer workstation or a CI runner. It watches who opens them (fanotify, agent session logs), scores each incident from honest to hijacked with four signals (use, out of task scope, explicit rule broken, untrusted content just before), sends ECS alerts to Elastic with Sigma rules, and can stop the hijacked agent and revoke its GitHub token, alone or from a SOAR. `agentlure remove` restores everything byte for byte. Docs are in French.
 
 ## Licence
 

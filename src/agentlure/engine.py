@@ -260,11 +260,72 @@ def _apply_ref(root: Path, change: GitRefChange) -> dict:
     return {"kind": "git_ref", "ref": change.ref, "commit": commit}
 
 
-def deploy(p: Plan) -> dict:
-    """Apply a plan; roll back what was written if any step fails."""
+def _hide_from_git(root: Path, changes: list[dict]) -> dict:
+    """Keep the lures out of commits: untracked files go to .git/info/exclude,
+    tracked files that got a block are marked skip-worktree."""
+    created, tracked = [], []
+    for rec in changes:
+        if rec.get("kind") != "file":
+            continue
+        if gitutil.is_tracked(root, rec["path"]):
+            tracked.append(rec["path"])
+        else:
+            created.append(rec["path"])
+    hidden: dict = {"skip_worktree": tracked}
+    if created:
+        exclude = gitutil.git_dir(root) / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        before = exclude.read_text(encoding="utf-8") if exclude.exists() else None
+        lines = "".join(f"/{gitutil_escape(p)}\n" for p in created)
+        text = ("" if not before or before.endswith("\n") else "\n") + lines
+        with open(exclude, "a", encoding="utf-8") as f:
+            f.write(text)
+        hidden.update(exclude_added=text, exclude_created=before is None)
+    gitutil.set_skip_worktree(root, tracked, True)
+    return hidden
+
+
+def gitutil_escape(path: str) -> str:
+    """A path as a literal gitignore pattern."""
+    return re.sub(r"([\\*?\[\]!# ])", r"\\\1", path)
+
+
+def _unhide_from_git(root: Path, hidden: dict) -> list[str]:
+    warnings = []
+    try:
+        gitutil.set_skip_worktree(
+            root, [p for p in hidden.get("skip_worktree", []) if (root / p).exists()], False
+        )
+    except gitutil.GitError as e:
+        warnings.append(f"skip-worktree non retiré : {e}")
+    text = hidden.get("exclude_added")
+    if text:
+        exclude = gitutil.git_dir(root) / "info" / "exclude"
+        try:
+            current = exclude.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return warnings
+        if text in current:
+            current = current.replace(text, "", 1)
+            if hidden.get("exclude_created") and not current.strip():
+                exclude.unlink()
+            else:
+                _write(exclude, current)
+        else:
+            warnings.append(f"{exclude} modifié depuis : lignes AgentLure laissées en place")
+    return warnings
+
+
+def deploy(p: Plan, hide_from_git: bool = False) -> dict:
+    """Apply a plan; roll back what was written if any step fails.
+
+    ``hide_from_git`` keeps the lures out of ``git status`` (and so out of a
+    commit made by an agent or by you): useful in CI.
+    """
     root = p.target.root
     entries: list[dict] = []
     applied: list[dict] = []
+    hidden: dict | None = None
     try:
         for lure in p.lures:
             changes = []
@@ -288,9 +349,15 @@ def deploy(p: Plan) -> dict:
             "deployed_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "lures": entries,
         }
+        if hide_from_git:
+            if not p.target.is_git or p.pack != "repo":
+                raise AgentLureError("--hide-from-git ne vaut que pour le pack dépôt dans un dépôt Git")
+            hidden = manifest["git_hidden"] = _hide_from_git(root, applied)
         manifest["manifest_dirs"] = _make_dirs(root, p.target.manifest_path.parent)
         _write(p.target.manifest_path, _dump_json(manifest))
     except BaseException:
+        if hidden is not None:
+            _unhide_from_git(root, hidden)
         for rec in reversed(applied):
             _undo(root, rec, force=True)
         raise
@@ -422,6 +489,9 @@ def remove(
     manifest = load_manifest(target)
     root = target.root
     warnings: list[str] = []
+    if manifest.get("git_hidden"):
+        warnings += _unhide_from_git(root, manifest["git_hidden"])
+        manifest = {k: v for k, v in manifest.items() if k != "git_hidden"}
     remaining = []
     gone_tokens = []
     for lure in reversed(manifest["lures"]):

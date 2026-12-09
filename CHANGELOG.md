@@ -1,5 +1,14 @@
 # Journal des versions
 
+## v0.6.0 (2026-12-09)
+
+- Action GitHub (`action.yml`) : `step: start` installe AgentLure à part, lance serveur et surveillance, pose les packs dépôt et poste ; `step: check` note, résume (annotations, résumé du job, sorties), envoie au webhook, retire tout, garde les alertes en artefact et fait échouer le job selon `fail-on`. Rien n'est exporté vers l'environnement de l'agent. Voir [docs/ci.md](docs/ci.md).
+- `agentlure deploy --hide-from-git` : fichiers leurres dans `.git/info/exclude`, fichiers suivis en `skip-worktree`, pour qu'un agent honnête qui commite n'embarque pas de leurre ; `remove` rétablit tout.
+- `agentlure report` : verdict d'une exécution pour n'importe quelle CI (`--fail-on hijacked|review|use|never`).
+- Image Docker (`ghcr.io/daren-houedanou/agentlure`, amd64 et arm64) et `docker-compose.yml` (serveur, envoi vers Elastic) ; publication à chaque tag avec le paquet Python joint à la release GitHub.
+- Évaluation de nuit : `agentlure selftest --json`, lancé chaque nuit en fanotify et en inotify, résultats gardés 90 jours.
+- Documentation : sommaire, guide d'installation (pipx, Docker, Compose), guide CI, résumé en anglais.
+
 ## v0.5.0 (2026-12-09)
 
 - `agentlure respond` : arrête l'agent d'un incident (SIGTERM puis SIGKILL, descendants compris) et révoque chez GitHub les jetons de son environnement ; `--dry-run`, refus sous le seuil sans `--force`, jetons jamais affichés en entier. Voir [docs/reponse.md](docs/reponse.md).
