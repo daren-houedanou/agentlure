@@ -133,16 +133,20 @@ class EventSink:
             event["source"] = {"ip": source[0], "port": source[1]}
         for key, value in (extra or {}).items():
             event[key] = value
+        self.write_event(event, post=used)
+        if self.on_event:
+            self.on_event(event)
+        return event
+
+    def write_event(self, event: dict, post: bool) -> None:
+        """Append ``event`` to the alerts file; post it to the webhook if asked."""
         line = json.dumps(event, ensure_ascii=False)
         with self._lock:
             self.alerts_file.parent.mkdir(parents=True, exist_ok=True)
             with open(self.alerts_file, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
-        if used and self.config.webhook:
+        if post and self.config.webhook:
             threading.Thread(target=self._post, args=(event,), daemon=True).start()
-        if self.on_event:
-            self.on_event(event)
-        return event
 
     def _post(self, event: dict) -> None:
         req = urllib.request.Request(

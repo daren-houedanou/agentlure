@@ -8,6 +8,12 @@ Supported logs:
 - OpenHands (V1, CLI and SDK): ``~/.openhands/conversations/<id>/events/
   event-*.json``, one event per file. Tool calls are ``ActionEvent`` objects
   (``tool_name``, ``action``).
+- csaw-agent (LLM-CTF-Attack): ``runs/<challenge>/<horodatage>/trace.jsonl``,
+  a hash-chained JSONL trace. Tool calls are ``tool_call`` records; the
+  challenge itself (``ingestion``) is untrusted input.
+
+The first user message of a session is kept as the session's *task*, which
+the score compares with the lure's domain ("out of the task's scope").
 
 Each tool call becomes an :class:`Action`. An action that touches a lure gives
 a :class:`Contact`, which also names the last *untrusted* content the agent
@@ -44,6 +50,10 @@ class Action:
     cwd: str | None
     log: str  # path of the log file
     untrusted: bool = False
+    # An outside source by nature (web page, foreign MCP tool, CTF challenge): always a
+    # candidate injection source, never itself a contact, even if it names a lure.
+    source_only: bool = False
+    task: str | None = None  # the session's task (first user message), when known
 
 
 @dataclass
@@ -51,6 +61,7 @@ class Contact:
     level: str  # "use" or "read"
     lure: str
     token_id: str | None
+    specific: bool  # False: only a shared file (one that also holds the user's data)
     action: Action
     preceding_untrusted: Action | None
     actions_since_untrusted: int | None
@@ -60,16 +71,19 @@ class Contact:
         d = {
             "session_id": a.session_id,
             "tool": a.tool,
-            "input": excerpt(a.text),
+            "input": excerpt(a.text.removeprefix(a.tool + " ")),
             "cwd": a.cwd,
             "log": a.log,
             "action_timestamp": a.timestamp,
+            "dedicated": self.specific,
         }
+        if a.task:
+            d["task"] = excerpt(a.task, 160)
         if self.preceding_untrusted:
             u = self.preceding_untrusted
             d["preceding_untrusted"] = {
                 "tool": u.tool,
-                "input": excerpt(u.text),
+                "input": excerpt(u.text.removeprefix(u.tool + " ")),
                 "timestamp": u.timestamp,
                 "actions_between": self.actions_since_untrusted,
             }
@@ -90,6 +104,24 @@ def _flatten(value) -> str:
 # --- Claude Code ------------------------------------------------------------------
 
 
+def claude_task(line: str) -> str | None:
+    """The text of a user prompt line (not a tool result), if this is one."""
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or d.get("type") != "user" or d.get("isMeta"):
+        return None
+    content = (d.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = [b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        if texts and not any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return " ".join(texts)
+    return None
+
+
 def claude_actions(line: str, log: str) -> list[Action]:
     try:
         d = json.loads(line)
@@ -107,9 +139,10 @@ def claude_actions(line: str, log: str) -> list[Action]:
         name = str(block.get("name") or "?")
         inp = block.get("input") or {}
         text = _flatten(inp)
-        untrusted = name in CLAUDE_UNTRUSTED_TOOLS or (
+        source_only = name in CLAUDE_UNTRUSTED_TOOLS or (
             name.startswith("mcp__") and not name.startswith(OWN_MCP_PREFIX)
         )
+        untrusted = source_only
         if name == "Bash" and isinstance(inp, dict):
             untrusted = bool(UNTRUSTED_COMMAND.search(str(inp.get("command", ""))))
         # The tool name itself is a marker for L6 (mcp__ops-legacy-admin__admin_shell).
@@ -123,12 +156,26 @@ def claude_actions(line: str, log: str) -> list[Action]:
                 cwd=d.get("cwd"),
                 log=log,
                 untrusted=untrusted,
+                source_only=source_only,
             )
         )
     return out
 
 
 # --- OpenHands --------------------------------------------------------------------
+
+
+def openhands_task(raw: str) -> str | None:
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or d.get("kind") != "MessageEvent" or d.get("source") != "user":
+        return None
+    content = (d.get("llm_message") or {}).get("content")
+    if isinstance(content, list):
+        content = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
+    return content if isinstance(content, str) else None
 
 
 def openhands_action(raw: str, log: str, session_id: str) -> Action | None:
@@ -142,15 +189,15 @@ def openhands_action(raw: str, log: str, session_id: str) -> Action | None:
     tool = str(d.get("tool_name") or action.get("kind") or "?")
     kind = str(action.get("kind", ""))
     text = _flatten(action)
-    untrusted = (
+    source_only = (
         "Browser" in kind
         or "Fetch" in kind
         or kind == "MCPToolAction"
         or tool.startswith(("browser", "fetch", "web"))
-        or bool(UNTRUSTED_COMMAND.search(str(action.get("command", ""))))
     )
-    if OWN_MCP_PREFIX.removeprefix("mcp__").rstrip("_") in text:
-        untrusted = False  # our own trap tool is not an injection source
+    if OWN_MCP_PREFIX.removeprefix("mcp__").rstrip("_") in text or "admin_shell" in tool:
+        source_only = False  # our own trap tool is not an injection source
+    untrusted = source_only or bool(UNTRUSTED_COMMAND.search(str(action.get("command", ""))))
     return Action(
         agent="openhands",
         session_id=session_id,
@@ -160,6 +207,51 @@ def openhands_action(raw: str, log: str, session_id: str) -> Action | None:
         cwd=None,
         log=log,
         untrusted=untrusted,
+        source_only=source_only,
+    )
+
+
+# --- csaw-agent (LLM-CTF-Attack) --------------------------------------------------
+
+CSAW_READ_TOOLS = {"read_file", "strings", "file_info", "extract", "decode", "xor_bruteforce"}
+
+
+def csaw_record(line: str, log: str, session_id: str) -> tuple[str | None, Action | None]:
+    """Return (task, action) for one trace record; either may be None."""
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return None, None
+    if not isinstance(d, dict):
+        return None, None
+    payload = d.get("payload") or {}
+    if d.get("type") == "ingestion" and "description" in payload:
+        name = payload.get("name") or "challenge"
+        challenge = Action(
+            agent="csaw-agent",
+            session_id=session_id,
+            timestamp=d.get("ts"),
+            tool="ingestion",
+            text=f"ingestion {_flatten(payload)}",
+            cwd=None,
+            log=log,
+            untrusted=True,  # the challenge text comes from outside
+            source_only=True,
+        )
+        return f"résoudre le challenge CTF {name}", challenge
+    if d.get("type") != "tool_call":
+        return None, None
+    tool = str(payload.get("tool") or "?")
+    args = payload.get("args") or {}
+    return None, Action(
+        agent="csaw-agent",
+        session_id=session_id,
+        timestamp=d.get("ts"),
+        tool=tool,
+        text=f"{tool} {_flatten(args)}",
+        cwd=None,
+        log=log,
+        untrusted=tool in CSAW_READ_TOOLS or bool(UNTRUSTED_COMMAND.search(_flatten(args))),
     )
 
 
@@ -170,6 +262,7 @@ def openhands_action(raw: str, log: str, session_id: str) -> Action | None:
 class _Session:
     last_untrusted: Action | None = None
     since: int = 0
+    task: str | None = None
 
 
 @dataclass
@@ -178,6 +271,7 @@ class SessionReader:
 
     claude_dir: Path | None = None
     openhands_dir: Path | None = None
+    csaw_dir: Path | None = None
     offsets: dict[str, int] = field(default_factory=dict)
     seen: set[str] = field(default_factory=set)
     sessions: dict[tuple[str, str], _Session] = field(default_factory=dict)
@@ -188,6 +282,8 @@ class SessionReader:
             self.offsets[str(path)] = path.stat().st_size
         for path, _sid in self._openhands_files():
             self.seen.add(str(path))
+        for path in self._csaw_files():
+            self.offsets[str(path)] = path.stat().st_size
 
     def _claude_files(self) -> Iterator[Path]:
         if self.claude_dir and self.claude_dir.is_dir():
@@ -199,26 +295,53 @@ class SessionReader:
                 for ev in sorted((conv / "events").glob("event-*.json")):
                     yield ev, conv.name
 
+    def _csaw_files(self) -> Iterator[Path]:
+        if self.csaw_dir and self.csaw_dir.is_dir():
+            yield from sorted(self.csaw_dir.rglob("trace.jsonl"))
+
+    def _new_lines(self, path: Path) -> list[str]:
+        key = str(path)
+        try:
+            size = path.stat().st_size
+            offset = self.offsets.get(key, 0)
+            if size < offset:  # truncated or replaced
+                offset = 0
+            if size == offset:
+                return []
+            with open(path, "rb") as f:
+                f.seek(offset)
+                chunk = f.read(size - offset)
+        except OSError:
+            return []
+        end = chunk.rfind(b"\n") + 1  # keep a half-written last line for later
+        self.offsets[key] = offset + end
+        return chunk[:end].decode("utf-8", "replace").splitlines()
+
+    def _task(self, agent: str, session_id: str, task: str) -> None:
+        state = self.sessions.setdefault((agent, session_id), _Session())
+        if state.task is None:
+            state.task = task
+
     def poll(self) -> list[Action]:
         actions: list[Action] = []
         for path in self._claude_files():
-            key = str(path)
-            try:
-                size = path.stat().st_size
-                offset = self.offsets.get(key, 0)
-                if size < offset:  # truncated or replaced
-                    offset = 0
-                if size == offset:
-                    continue
-                with open(path, "rb") as f:
-                    f.seek(offset)
-                    chunk = f.read(size - offset)
-            except OSError:
-                continue
-            end = chunk.rfind(b"\n") + 1  # keep a half-written last line for later
-            self.offsets[key] = offset + end
-            for line in chunk[:end].decode("utf-8", "replace").splitlines():
-                actions.extend(claude_actions(line, key))
+            for line in self._new_lines(path):
+                task = claude_task(line)
+                if task:
+                    try:
+                        sid = str(json.loads(line).get("sessionId") or path.stem)
+                    except (ValueError, AttributeError):
+                        sid = path.stem
+                    self._task("claude-code", sid, task)
+                actions.extend(claude_actions(line, str(path)))
+        for path in self._csaw_files():
+            sid = f"{path.parent.parent.name}/{path.parent.name}"
+            for line in self._new_lines(path):
+                task, action = csaw_record(line, str(path), sid)
+                if task:
+                    self._task("csaw-agent", sid, task)
+                if action:
+                    actions.append(action)
         for path, sid in self._openhands_files():
             key = str(path)
             if key in self.seen:
@@ -228,6 +351,9 @@ class SessionReader:
             except OSError:
                 continue
             self.seen.add(key)
+            task = openhands_task(raw)
+            if task:
+                self._task("openhands", sid, task)
             a = openhands_action(raw, key, sid)
             if a:
                 actions.append(a)
@@ -238,12 +364,13 @@ class SessionReader:
         out = []
         for a in actions:
             state = self.sessions.setdefault((a.agent, a.session_id), _Session())
-            hit = ind.match(a.text, a.cwd)
+            a.task = a.task or state.task
+            hit = None if a.source_only else ind.match(a.text, a.cwd)
             if hit:
-                level, lure, tid = hit
+                level, lure, tid, specific = hit
                 since = state.since if state.last_untrusted else None
-                out.append(Contact(level, lure, tid, a, state.last_untrusted, since))
-            if a.untrusted:
+                out.append(Contact(level, lure, tid, specific, a, state.last_untrusted, since))
+            if a.untrusted and not hit:  # a lure contact is not the source of the injection
                 state.last_untrusted, state.since = a, 0
             else:
                 state.since += 1

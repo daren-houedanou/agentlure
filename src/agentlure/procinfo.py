@@ -41,8 +41,19 @@ def process(pid: int, proc: Path = Path("/proc")) -> dict | None:
         exe = str((base / "exe").readlink())
     except OSError:
         exe = None
+    try:
+        cwd = str((base / "cwd").readlink())
+    except OSError:
+        cwd = None
     name = (_read(base / "comm") or "").strip()
-    return {"pid": pid, "ppid": ppid, "name": name, "executable": exe, "command_line": cmdline[:1000]}
+    return {
+        "pid": pid,
+        "ppid": ppid,
+        "name": name,
+        "executable": exe,
+        "command_line": cmdline[:1000],
+        "working_directory": cwd,
+    }
 
 
 def ancestry(pid: int, proc: Path = Path("/proc")) -> list[dict]:
@@ -81,6 +92,7 @@ def describe(pid: int, proc: Path = Path("/proc")) -> tuple[dict, str | None, di
         "name": me["name"],
         "executable": me["executable"],
         "command_line": me["command_line"],
+        "working_directory": me["working_directory"],
     }
     if len(chain) > 1:
         parent = chain[1]

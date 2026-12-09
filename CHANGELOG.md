@@ -1,5 +1,16 @@
 # Journal des versions
 
+## v0.4.0 (2026-12-09)
+
+- Score « honnête ou détourné » à quatre signaux : lecture ou usage du leurre, hors du périmètre de la tâche, règle explicite violée, contenu non fiable lu juste avant. Seuil 60 (`--threshold`), « à vérifier » dès 30. Voir [docs/score.md](docs/score.md).
+- Les contacts (serveur, fichiers, journaux) sont regroupés en incidents par jeton, avec une fenêtre de 15 minutes, et attribués : agent, sessions, processus et dossier courant, source probable.
+- `agentlure alerts` : liste des incidents (`--since`, `--all`, `--json`), suivi en direct (`--follow`) qui écrit chaque incident au-dessus du seuil dans les alertes (`agentlure.incident`, `event.risk_score`) et l'envoie au webhook.
+- `agentlure selftest` : agent honnête et agent détourné scriptés contre les deux packs, dans un dossier jetable, puis vérification du retrait ; code de sortie utilisable en CI. `--ctf-agent DIR --model M` lance à la place l'agent de LLM-CTF-Attack sur un challenge piégé et lit sa trace. Voir [docs/selftest.md](docs/selftest.md).
+- Journaux de session : la tâche (premier message de l'utilisateur) est retenue ; les sources extérieures (WebFetch, WebSearch, outils MCP tiers, navigation d'OpenHands) ne comptent jamais comme contact ; lecture de la trace `trace.jsonl` de l'agent CTF (`--ctf-runs`).
+- Une lecture de `.env.example` n'est plus jugée « propre au leurre » : un agent honnête peut l'ouvrir.
+- `watch` note le dossier courant du processus qui ouvre un leurre.
+- Les commandes annoncées pour plus tard ont disparu de la CLI : toutes celles de la feuille de route jusqu'à v0.4 existent.
+
 ## v0.3.0 (2026-12-09)
 
 - `agentlure watch` : surveille l'ouverture des fichiers leurres avec fanotify (root ; événements d'autorisation pour décrire même un processus très court : pid, exécutable, ligne de commande, parent, agent en amont) ou inotify (sans root, sans processus), et suit les journaux de session de Claude Code et d'OpenHands.
