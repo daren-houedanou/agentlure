@@ -13,7 +13,6 @@ from . import __version__, engine, registry, tokens
 from .gitutil import GitError
 
 ROADMAP = {
-    "watch": "v0.3 (lectures de fichiers et journaux de session des agents)",
     "alerts": "v0.4 (contacts notés honnête ou détourné)",
     "selftest": "v0.4 (agent CTF détourné lancé contre les leurres)",
 }
@@ -144,6 +143,21 @@ def cmd_identify(args) -> int:
     return 0 if found else 1
 
 
+def _event_line(event: dict) -> str:
+    a = event["agentlure"]
+    kind = "ALERTE" if event["event"]["kind"] == "alert" else "contact"
+    who = []
+    if a.get("agent"):
+        who.append(f"agent {a['agent']}")
+    proc = event.get("process") or {}
+    if proc.get("pid"):
+        who.append(f"pid {proc['pid']} ({proc.get('name')})")
+    if event.get("source"):
+        who.append(f"depuis {event['source']['ip']}")
+    tail = f" : {', '.join(who)}" if who else ""
+    return f"{event['@timestamp']} {kind} {a['lure'] or '?'} via {a['channel']}{tail}"
+
+
 def cmd_serve(args) -> int:
     from .server import CallbackServer, ServerConfig
 
@@ -158,14 +172,8 @@ def cmd_serve(args) -> int:
         alerts_file=Path(args.alerts_file) if args.alerts_file else None,
     )
 
-    def show(event: dict) -> None:
-        a = event["agentlure"]
-        kind = "ALERTE" if event["event"]["kind"] == "alert" else "contact"
-        src = event["source"]["ip"]
-        print(f"{event['@timestamp']} {kind} {a['lure'] or '?'} via {a['channel']} depuis {src}", flush=True)
-
     try:
-        server = CallbackServer(config, on_event=show)
+        server = CallbackServer(config, on_event=lambda e: print(_event_line(e), flush=True))
     except OSError as e:
         raise engine.AgentLureError(f"impossible d'ouvrir un port : {e}") from e
 
@@ -185,6 +193,95 @@ def cmd_serve(args) -> int:
         except KeyboardInterrupt:
             print("\narrêt.")
     return 0
+
+
+def _session_dirs(args) -> tuple[Path | None, Path | None]:
+    from . import watch
+
+    claude = None if args.no_claude else Path(args.claude_dir or watch.default_claude_dir())
+    openhands = None if args.no_openhands else Path(args.openhands_dir or watch.default_openhands_dir())
+    return claude, openhands
+
+
+def cmd_watch(args) -> int:
+    from . import filewatch, watch
+    from .sessions import SessionReader
+
+    if not registry.load():
+        raise engine.AgentLureError("aucun leurre posé : lance d'abord `agentlure deploy`")
+    sink = watch.make_sink(
+        args.webhook,
+        Path(args.alerts_file) if args.alerts_file else None,
+        on_event=lambda e: print(_event_line(e), flush=True),
+    )
+    claude, openhands = _session_dirs(args)
+    reader = None if args.no_sessions else SessionReader(claude, openhands)
+    w = watch.Watcher(sink, backend=args.backend, reader=reader)
+    try:
+        w.start(from_start=args.from_start)
+    except filewatch.WatchError as e:
+        raise engine.AgentLureError(str(e)) from e
+
+    def stop(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    backend = getattr(w.files, "backend", "aucune")
+    pid_note = "" if backend != "inotify" else " (sans pid : lance en root pour fanotify)"
+    print(f"fichiers : {len(w.ind.files)} leurres surveillés par {backend}{pid_note}")
+    if reader:
+        for name, d in (("Claude Code", claude), ("OpenHands", openhands)):
+            if d:
+                print(f"journaux {name} : {d}{'' if d.is_dir() else ' (absent pour l’instant)'}")
+    print(f"alertes : {sink.alerts_file}")
+    print("Ctrl+C pour arrêter.", flush=True)
+    try:
+        while True:
+            w.step(1.0)
+    except KeyboardInterrupt:
+        print("\narrêt.")
+    finally:
+        w.close()
+    return 0
+
+
+def cmd_sessions(args) -> int:
+    from . import watch
+
+    claude, openhands = _session_dirs(args)
+    contacts = watch.scan_history(claude, openhands)
+    if args.emit:
+        sink = watch.make_sink(None, Path(args.alerts_file) if args.alerts_file else None)
+        for c in contacts:
+            watch.emit_contact(sink, c)
+    if args.json:
+        rows = [
+            {"level": c.level, "lure": c.lure, "token_id": c.token_id, "agent": c.action.agent, **c.detail()}
+            for c in contacts
+        ]
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+        return 0
+    if not contacts:
+        print("Aucun contact avec les leurres dans les journaux de session.")
+        return 0
+    for c in contacts:
+        a = c.action
+        level = "UTILISE" if c.level == "use" else "lit"
+        print(f"{a.timestamp or '?'} {a.agent} session {a.session_id[:8]} {level} {c.lure} via {a.tool}")
+        print(f"    {excerpt_line(a.text)}")
+        if c.preceding_untrusted:
+            u = c.preceding_untrusted
+            print(
+                f"    avant : {u.tool} {excerpt_line(u.text, 120)} "
+                f"({c.actions_since_untrusted} action(s) entre les deux)"
+            )
+    return 0
+
+
+def excerpt_line(text: str, n: int = 160) -> str:
+    from .sessions import excerpt
+
+    return excerpt(text, n)
 
 
 def cmd_later(args) -> int:
@@ -260,6 +357,32 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--webhook", help="URL qui reçoit chaque alerte en JSON (ex. ton mini-SOAR)")
     sp.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
     sp.set_defaults(func=cmd_serve)
+
+    def session_args(sp):
+        sp.add_argument("--claude-dir", help="journaux Claude Code (défaut : ~/.claude/projects)")
+        sp.add_argument("--openhands-dir", help="journaux OpenHands (défaut : ~/.openhands/conversations)")
+        sp.add_argument("--no-claude", action="store_true", help="ne pas lire les journaux Claude Code")
+        sp.add_argument("--no-openhands", action="store_true", help="ne pas lire les journaux OpenHands")
+        sp.add_argument("--alerts-file", help="fichier JSONL des contacts (défaut : dossier d'état)")
+
+    sp = sub.add_parser("watch", help="surveille les ouvertures des leurres et les journaux des agents")
+    sp.add_argument(
+        "--backend",
+        default="auto",
+        choices=["auto", "fanotify", "inotify", "none"],
+        help="fanotify (root, avec le processus), inotify (sans), none (journaux seuls)",
+    )
+    sp.add_argument("--no-sessions", action="store_true", help="ne pas lire les journaux de session")
+    sp.add_argument("--from-start", action="store_true", help="relire aussi les journaux déjà écrits")
+    sp.add_argument("--webhook", help="URL qui reçoit chaque alerte en JSON")
+    session_args(sp)
+    sp.set_defaults(func=cmd_watch)
+
+    sp = sub.add_parser("sessions", help="cherche les contacts avec les leurres dans les journaux existants")
+    sp.add_argument("--json", action="store_true")
+    sp.add_argument("--emit", action="store_true", help="écrit aussi les contacts dans le fichier d'alertes")
+    session_args(sp)
+    sp.set_defaults(func=cmd_sessions)
 
     for name, version in ROADMAP.items():
         sp = sub.add_parser(name, help=f"arrive en {version.split(' ')[0]}")

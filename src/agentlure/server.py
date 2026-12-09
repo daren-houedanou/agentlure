@@ -96,9 +96,11 @@ class EventSink:
         channel: str,
         used: bool,
         token_id: str | None,
-        source: tuple[str, int],
+        source: tuple[str, int] | None,
         detail: dict,
         lure: str | None = None,
+        extra: dict | None = None,
+        agent: str | None = None,
     ) -> dict:
         known = self.lookup(token_id)
         lure = lure or known.get("lure")
@@ -115,7 +117,6 @@ class EventSink:
                 "dataset": "agentlure.contact",
                 "severity": 73 if used else 21,
             },
-            "source": {"ip": source[0], "port": source[1]},
             "observer": {"vendor": "AgentLure", "product": "agentlure", "version": __version__},
             "agentlure": {
                 "lure": lure,
@@ -124,9 +125,14 @@ class EventSink:
                 "known": bool(known),
                 "pack": known.get("pack"),
                 "root": known.get("root"),
+                "agent": agent,
                 "detail": detail,
             },
         }
+        if source:
+            event["source"] = {"ip": source[0], "port": source[1]}
+        for key, value in (extra or {}).items():
+            event[key] = value
         line = json.dumps(event, ensure_ascii=False)
         with self._lock:
             self.alerts_file.parent.mkdir(parents=True, exist_ok=True)
